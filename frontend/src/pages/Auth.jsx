@@ -1,0 +1,57 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api.js';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from '../router.jsx';
+import { useSession } from '../session.jsx';
+import { useToast } from '../toast.jsx';
+import { loadScript } from '../lib/image.js';
+
+export default function Auth() {
+  const { pathname } = useLocation();
+  const signup = pathname === '/signup';
+  const { me, setMe, cfg } = useSession();
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const rawNext = params.get('next') || '';
+  const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/host';
+  const [f, setF] = useState({ name: '', email: '', password: '' });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const gbtn = useRef(null);
+  const done = user => { setMe(user); toast(signup ? 'Welcome to Swipe' : 'Logged in'); navigate(next, { replace: true }); };
+
+  useEffect(() => {
+    if (!cfg.googleClientId) return undefined;
+    let alive = true;
+    loadScript('https://accounts.google.com/gsi/client').then(() => {
+      if (!alive || !window.google || !gbtn.current) return;
+      window.google.accounts.id.initialize({
+        client_id: cfg.googleClientId,
+        callback: async resp => { try { done((await api('/api/auth/google', { method: 'POST', body: { credential: resp.credential } })).user); } catch (e) { setErr(e.message); } }
+      });
+      window.google.accounts.id.renderButton(gbtn.current, { theme: 'outline', size: 'large', text: 'continue_with', shape: 'rectangular', width: Math.min(340, gbtn.current.clientWidth || 340) });
+    }).catch(() => { if (gbtn.current) gbtn.current.innerHTML = '<p class="note">Google sign-in could not load. Use your email instead.</p>'; });
+    return () => { alive = false; };
+  }, [cfg.googleClientId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (me) return <Navigate to="/host" />;
+  const other = (signup ? '/login' : '/signup') + (rawNext ? '?next=' + encodeURIComponent(rawNext) : '');
+  return (
+    <div className="panel narrow auth">
+      <div><h1>{signup ? 'Host on Swipe' : 'Welcome back'}</h1><p className="note">{signup ? 'Create an organiser account to publish events and sell tickets. Buying tickets never needs an account.' : 'Log in to manage your events.'}</p></div>
+      {cfg.googleClientId ? <><div id="gbtn" ref={gbtn} /><div className="or">or use your email</div></> : null}
+      <form id="af" className="stack" noValidate onSubmit={async ev => {
+        ev.preventDefault(); setErr(''); setBusy(true);
+        try { const body = { email: f.email, password: f.password }; if (signup) body.name = f.name; done((await api('/api/auth/' + (signup ? 'signup' : 'login'), { method: 'POST', body })).user); }
+        catch (e) { setErr(e.message); setBusy(false); }
+      }}>
+        {signup ? <label>Your name<input name="name" autoComplete="name" required maxLength={60} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></label> : null}
+        <label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></label>
+        <label>Password{signup ? <> <small>at least 10 characters</small></> : null}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} required maxLength={128} value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></label>
+        <p className="err" id="err" role="alert">{err}</p>
+        <button className="btn block" type="submit" disabled={busy}>{signup ? 'Create account' : 'Log in'}</button>
+      </form>
+      <p className="note">{signup ? <>Already have an account? <Link to={other}>Log in</Link></> : <>New here? <Link to={other}>Create an organiser account</Link></>}</p>
+    </div>
+  );
+}

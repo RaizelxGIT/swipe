@@ -1,0 +1,20 @@
+{
+  "name": "swipe",
+  "version": "2.0.0",
+  "description": "Swipe API: events, tickets, Paystack payments, refunds, organiser tiers",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --memory",
+    "test": "node --test test/unit.test.js test/e2e.test.js test/money.test.js",
+    "make-admin": "node scripts/make-admin.js",
+    "dev": "node server.js --memory"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "mongodb": "^6.8.0",
+    "qrcode": "^1.5.3"
+  }
+}

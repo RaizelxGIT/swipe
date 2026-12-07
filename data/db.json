@@ -1,0 +1,199 @@
+{
+  "events": [
+    {
+      "id": "demo-night",
+      "hostKey": "demo-host-key",
+      "title": "Lagos Product Night",
+      "description": "An evening of short talks and demos from product builders across Lagos.\nLight bites and networking after.",
+      "venue": "Landmark Centre, Victoria Island",
+      "date": "2026-11-26T19:24:39.736Z",
+      "price": 5000,
+      "capacity": 150,
+      "hostName": "Product Lagos",
+      "createdAt": "2026-11-19T19:24:39.737Z"
+    },
+    {
+      "id": "demo-brunch",
+      "hostKey": "demo-host-key",
+      "title": "Community Brunch",
+      "description": "Free brunch for the local developer community. Bring a friend.",
+      "venue": "Yaba, Lagos",
+      "date": "2026-12-01T19:24:39.737Z",
+      "price": 0,
+      "capacity": 60,
+      "hostName": "Devs of Yaba",
+      "createdAt": "2026-11-19T19:24:39.737Z"
+    },
+    {
+      "id": "a75ee137",
+      "hostKey": "b15ed15e7bf563ac89de8a0a",
+      "title": "Lagos Quilox",
+      "description": "wubba lubba dubdub",
+      "venue": "ibadan",
+      "date": "2026-11-21T19:26:00.000Z",
+      "price": 250,
+      "capacity": 30,
+      "hostName": "LQU",
+      "createdAt": "2026-11-19T19:26:43.815Z"
+    }
+  ],
+  "orders": [
+    {
+      "txnRef": "SWP17951164585517FFFEA",
+      "eventId": "a75ee137",
+      "name": "juwon",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-19T19:27:38.562Z"
+    },
+    {
+      "txnRef": "SWP179511706067386DFCF",
+      "eventId": "a75ee137",
+      "name": "juwon",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-19T19:37:40.674Z"
+    },
+    {
+      "txnRef": "SWP179511709726996FF21",
+      "eventId": "a75ee137",
+      "name": "Abubakr Sadiq",
+      "email": "sadiqabubakr2007@gmail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-19T19:38:17.269Z"
+    },
+    {
+      "txnRef": "SWP1795146794095C8AE8E",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:53:14.095Z"
+    },
+    {
+      "txnRef": "SWP1795146857416DFAFE0",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:54:17.416Z"
+    },
+    {
+      "txnRef": "SWP1795146962163539166",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:56:02.163Z"
+    },
+    {
+      "txnRef": "SWP1795146965390471C61",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:56:05.390Z"
+    },
+    {
+      "txnRef": "SWP1795146981380872BDF",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:56:21.380Z"
+    },
+    {
+      "txnRef": "SWP17951470510786284AE",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:57:31.078Z"
+    },
+    {
+      "txnRef": "SWP179514706247139B6ED",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T03:57:42.472Z"
+    },
+    {
+      "txnRef": "SWP179514725289995645C",
+      "eventId": "a75ee137",
+      "name": "john doe",
+      "email": "test@mail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T04:00:52.903Z"
+    },
+    {
+      "txnRef": "SWP17951476351863738D2",
+      "eventId": "a75ee137",
+      "name": "Abubakr Sadiq",
+      "email": "sadiqabubakr2007@gmail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "pending",
+      "codes": [],
+      "createdAt": "2026-11-20T04:07:15.187Z"
+    },
+    {
+      "txnRef": "SWP17951476425128938C1",
+      "eventId": "a75ee137",
+      "name": "Abubakr Sadiq",
+      "email": "sadiqabubakr2007@gmail.com",
+      "quantity": 1,
+      "amountKobo": 25000,
+      "status": "paid",
+      "codes": [
+        "SWP-1B3C7E691D2F"
+      ],
+      "createdAt": "2026-11-20T04:07:22.512Z",
+      "paidAt": "2026-11-20T04:07:22.526Z"
+    }
+  ],
+  "tickets": [
+    {
+      "code": "SWP-1B3C7E691D2F",
+      "eventId": "a75ee137",
+      "txnRef": "SWP17951476425128938C1",
+      "name": "Abubakr Sadiq",
+      "email": "sadiqabubakr2007@gmail.com",
+      "createdAt": "2026-11-20T04:07:22.526Z",
+      "usedAt": null
+    }
+  ]
+}
