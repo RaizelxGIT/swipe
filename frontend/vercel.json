@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://swipe-vzv0.onrender.com/api/:path*" },
+    { "source": "/img/:path*", "destination": "https://swipe-vzv0.onrender.com/img/:path*" },
+    { "source": "/e/:id", "destination": "https://swipe-vzv0.onrender.com/e/:id" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
