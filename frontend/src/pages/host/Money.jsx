@@ -40,7 +40,7 @@ export default function Money() {
               <div className="tablewrap"><table><thead><tr><th>Event</th><th>Earned</th><th>Available</th><th>Release</th></tr></thead><tbody>
                 {d.events.map(e => <tr key={e.eventId}><td><strong>{e.title}</strong>{e.status === 'cancelled' ? <> <span className="pill bad">Cancelled</span></> : null}</td><td>{money(e.net)}</td><td>{money(Math.max(0, e.released))}</td><td className="note" style={{ whiteSpace: 'normal' }}>{e.note}</td></tr>)}
               </tbody></table></div>
-              <p className="note" style={{ marginTop: 8 }}>Earned = ticket sales minus refunds and Paystack’s processing fees.</p>
+              <p className="note" style={{ marginTop: 8 }}>Earned = ticket sales minus refunds and the payment processing fees.</p>
             </>
           ) : <p className="empty">Earnings show up here once you sell tickets.</p>}
           <h2 style={{ margin: '28px 0 14px' }}>Payout history</h2>

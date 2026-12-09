@@ -15,6 +15,8 @@ module.exports = function publicRoutes(app) {
   router.get('/api/config', ctx => ({
     googleClientId: app.google.enabled ? config.googleClientId : null,
     paystackEnabled: app.paystack.enabled,
+    // Payment methods the buyer can choose from (only the ones configured on this server).
+    gateways: app.gateways.enabled().map(g => ({ id: g.id, label: g.label })),
     categories: CATEGORIES, cities: CITIES,
     tiers: Object.values(TIERS).map(publicTier), refundCutoffOptions: REFUND_CUTOFF_OPTIONS
   }));

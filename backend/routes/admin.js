@@ -15,7 +15,7 @@ module.exports = function adminRoutes(app) {
   router.get('/api/admin/overview', admin, async () => ({
     pendingKyc: await cols.kyc.countDocuments({ status: 'pending' }),
     payoutRequests: await cols.payouts.countDocuments({ status: 'requested' }),
-    refundsNeedingAttention: (await cols.refunds.countDocuments({ status: 'failed' })) + (await cols.orders.countDocuments({ status: 'refund_needed' })),
+    refundsNeedingAttention: (await cols.refunds.countDocuments({ status: 'failed' })) + (await cols.refunds.countDocuments({ status: 'manual' })) + (await cols.orders.countDocuments({ status: 'refund_needed' })),
     organisers: await cols.users.countDocuments({})
   }));
 
@@ -32,15 +32,20 @@ module.exports = function adminRoutes(app) {
     const u = await cols.users.findOne({ id: k.userId }, P);
     const pa = await cols.payoutAccounts.findOne({ userId: k.userId }, P);
     await audit(ctx, 'kyc.view', k.userId);
-    return { userId: k.userId, name: u?.name, email: u?.email, emailVerified: !!u?.emailVerified, status: k.status, legalName: k.legalName, dob: k.dob, phone: k.phone, address: k.address, idType: k.idType, idNumber: safeDecrypt(k.idNumberEnc), submittedAt: k.submittedAt, nameMatch: k.nameMatch, payoutAccount: pa ? { bankName: pa.bankName, last4: pa.last4, accountName: pa.accountName } : null, reviewedAt: k.reviewedAt, rejectionReason: k.rejectionReason };
+    return { selfie: !!k.selfieFileId, liveness: k.liveness ? { steps: k.liveness.steps.map(x => ({ id: x.id, ms: x.ms })), issuedAt: k.liveness.issuedAt } : null, userId: k.userId, name: u?.name, email: u?.email, emailVerified: !!u?.emailVerified, status: k.status, legalName: k.legalName, dob: k.dob, phone: k.phone, address: k.address, idType: k.idType, idNumber: safeDecrypt(k.idNumberEnc), submittedAt: k.submittedAt, nameMatch: k.nameMatch, payoutAccount: pa ? { bankName: pa.bankName, last4: pa.last4, accountName: pa.accountName } : null, reviewedAt: k.reviewedAt, rejectionReason: k.rejectionReason };
   });
-  router.get('/api/admin/kyc/:userId/id-image', admin, async ctx => {
+  // ID photo, selfie and the per-action liveness frames are only ever served to admins, and every view is logged.
+  async function sendKycFile(ctx, pick, what) {
     const k = await cols.kyc.findOne({ userId: idLike(ctx.params.userId) }, P);
-    const f = k && await cols.kycFiles.findOne({ id: k.fileId }, P);
+    const fileId = k && pick(k);
+    const f = fileId && await cols.kycFiles.findOne({ id: fileId }, P);
     if (!f) throw new HttpError(404, 'Not found');
-    await audit(ctx, 'kyc.image', k.userId);
+    await audit(ctx, what, k.userId);
     ctx.binary(200, Buffer.from(f.data.buffer || f.data), { 'Content-Type': f.mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; sandbox" });
-  });
+  }
+  router.get('/api/admin/kyc/:userId/id-image', admin, ctx => sendKycFile(ctx, k => k.fileId, 'kyc.image'));
+  router.get('/api/admin/kyc/:userId/selfie', admin, ctx => sendKycFile(ctx, k => k.selfieFileId, 'kyc.selfie'));
+  router.get('/api/admin/kyc/:userId/liveness/:n', admin, ctx => sendKycFile(ctx, k => { const x = k.liveness && k.liveness.steps[Number(ctx.params.n)]; return x && x.fileId; }, 'kyc.liveness'));
   router.post('/api/admin/kyc/:userId/decision', admin, async ctx => {
     const userId = idLike(ctx.params.userId);
     const decision = oneOf(ctx.body.decision, ['approve', 'reject'], 'Decision');
@@ -99,7 +104,29 @@ module.exports = function adminRoutes(app) {
   /* ----- refunds needing a human ----- */
   router.get('/api/admin/refunds', admin, async () => {
     const failed = await cols.refunds.find({ status: 'failed' }, P).sort({ createdAt: -1 }).limit(50).toArray();
+    const manual = await cols.refunds.find({ status: 'manual' }, P).sort({ createdAt: 1 }).limit(100).toArray();
     const stuck = await cols.orders.find({ status: 'refund_needed' }, P).sort({ createdAt: -1 }).limit(50).toArray();
-    return { failedRefunds: failed.map(r => ({ ref: r.ref, orderRef: r.orderRef, amount: r.refundKobo / 100, createdAt: r.createdAt })), ordersNeedingRefund: stuck.map(o => ({ ref: o.ref, amount: o.amountKobo / 100, email: o.email, createdAt: o.createdAt })) };
+    const orders = Object.fromEntries((await cols.orders.find({ ref: { $in: [...new Set([...manual, ...failed].map(r => r.orderRef))] } }, P).toArray()).map(o => [o.ref, o]));
+    const gwName = o => (o && o.gateway === 'interswitch' ? 'Interswitch' : 'Paystack');
+    return {
+      failedRefunds: failed.map(r => ({ ref: r.ref, orderRef: r.orderRef, gateway: gwName(orders[r.orderRef]), amount: r.refundKobo / 100, createdAt: r.createdAt })),
+      // Refunds for gateways with no refund API set up here: send each from the gateway's dashboard, then mark it done.
+      manualRefunds: manual.map(r => { const o = orders[r.orderRef]; return { ref: r.ref, orderRef: r.orderRef, gateway: gwName(o), paymentId: o && o.gatewayPaymentId || null, email: o && o.email || '', amount: r.refundKobo / 100, createdAt: r.createdAt }; }),
+      ordersNeedingRefund: stuck.map(o => ({ ref: o.ref, gateway: gwName(o), paymentId: o.gatewayPaymentId || null, amount: o.amountKobo / 100, email: o.email, createdAt: o.createdAt }))
+    };
+  });
+  router.post('/api/admin/refunds/:ref/done', admin, async ctx => {
+    const note = str(ctx.body.note, { max: 120, name: 'Note', required: false });
+    const r = await cols.refunds.findOneAndUpdate({ ref: str(ctx.params.ref, { max: 40, name: 'Refund' }), status: 'manual' }, { $set: { status: 'processed', updatedAt: new Date(), processedBy: ctx.user.id, note } }, { returnDocument: 'after', ...P });
+    if (!r) throw new HttpError(409, 'This refund is not waiting to be sent.');
+    await audit(ctx, 'refund.manual_done', r.ref, note);
+    return { ok: true };
+  });
+  router.post('/api/admin/orders/:ref/refunded', admin, async ctx => {
+    const note = str(ctx.body.note, { max: 120, name: 'Note', required: false });
+    const r = await cols.orders.findOneAndUpdate({ ref: str(ctx.params.ref, { max: 40, name: 'Order' }), status: 'refund_needed' }, { $set: { status: 'refunded', refundNote: note } }, { returnDocument: 'after', ...P });
+    if (!r) throw new HttpError(409, 'This order is not waiting for a refund.');
+    await audit(ctx, 'order.refunded', r.ref, note);
+    return { ok: true };
   });
 };

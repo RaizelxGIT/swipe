@@ -1,13 +1,14 @@
 const { HttpError } = require('../lib/errors');
-const { str, email: emailOf, int, idLike } = require('../lib/validate');
+const { str, email: emailOf, int, idLike, oneOf } = require('../lib/validate');
 const { qrDataUrl } = require('../lib/qr');
 const { refundDeadline } = require('../lib/ledger');
 
 module.exports = function orderRoutes(app) {
-  const { router, cols, core, limit, paystack, refunds } = app;
+  const { router, cols, core, limit, paystack, gateways, refunds } = app;
   const P = core.P;
 
-  // Buyer checkout. Free tickets are issued straight away; paid ones return a Paystack checkout URL.
+  // Buyer checkout. Free tickets are issued straight away. Paid ones return either a Paystack checkout URL
+  // ({ authorizationUrl }) or an Interswitch payment form for the browser to POST ({ form }), depending on the buyer's choice.
   router.post('/api/orders', async ctx => {
     limit(ctx, 'order', 20, 600000);
     const b = ctx.body;
@@ -18,10 +19,31 @@ module.exports = function orderRoutes(app) {
     const quantity = int(b.quantity, { min: 1, max: 10, name: 'Quantity' });
     const name = str(b.name, { min: 2, max: 80, name: 'Name' });
     const email = emailOf(b.email);
-    const out = await core.createOrder({ event, tier, quantity, name, email, callbackUrl: `${app.origin(ctx)}/pay/return` });
+    let gateway = null;
+    if (tier.price > 0) {
+      if (b.gateway !== undefined && b.gateway !== null && b.gateway !== '') {
+        gateway = gateways.pick(oneOf(b.gateway, gateways.ids, 'Payment method'));
+        if (!gateway) throw new HttpError(400, 'That payment method isn’t available right now. Choose another.');
+      } else gateway = gateways.pick();
+    }
+    const urls = { web: `${app.origin(ctx)}/pay/return`, api: `${app.apiOrigin(ctx)}/api/pay/interswitch/return` };
+    const out = await core.createOrder({ event, tier, quantity, name, email, gateway, urls });
     if (out.tickets) return { tickets: out.tickets.map(t => ({ code: t.code })) };
     return out;
   });
+
+  // Ask the order's own gateway what happened, then issue tickets. The browser's word is never enough.
+  async function confirmWithGateway(order) {
+    const gw = gateways.forOrder(order);
+    let data;
+    try { data = await gw.verify(order); }
+    catch (e) { if (e.status === 404) throw new HttpError(402, 'We have not received a payment for this order yet.'); throw e; }
+    if (data.status !== 'success') {
+      if (data.status === 'failed') throw new HttpError(402, 'The payment was not completed.');
+      throw new HttpError(409, 'Your payment is still processing. Check again in a moment.');
+    }
+    await core.confirmPaid(order.ref, { amount: data.amount, currency: data.currency, fees: data.fees, gatewayPaymentId: data.paymentId });
+  }
 
   router.post('/api/orders/:ref/verify', async ctx => {
     limit(ctx, 'verify', 60, 600000);
@@ -29,16 +51,7 @@ module.exports = function orderRoutes(app) {
     if (!core.REF_RE.test(ref)) throw new HttpError(404, 'Order not found');
     const order = await cols.orders.findOne({ ref }, P);
     if (!order) throw new HttpError(404, 'Order not found');
-    if (order.status !== 'paid') {
-      let data;
-      try { data = await paystack.verify(ref); }
-      catch (e) { if (e.status === 404) throw new HttpError(402, 'We have not received a payment for this order yet.'); throw e; }
-      if (data.status !== 'success') {
-        if (['failed', 'abandoned', 'reversed'].includes(data.status)) throw new HttpError(402, 'The payment was not completed.');
-        throw new HttpError(409, 'Your payment is still processing. Check again in a moment.');
-      }
-      await core.confirmPaid(ref, { amount: data.amount, currency: data.currency, fees: data.fees });
-    }
+    if (order.status !== 'paid') await confirmWithGateway(order);
     const tickets = await core.ticketsFor(order);
     return { tickets: tickets.map(t => ({ code: t.code })) };
   });
@@ -55,6 +68,42 @@ module.exports = function orderRoutes(app) {
       try { await refunds.handleRefundWebhook(evt); } catch (e) { console.error('Refund webhook failed', e.message); }
     }
     return { received: true };
+  });
+
+  // Interswitch sends the customer's browser back here with an HTML form POST (txnref, resp, apprAmt ...).
+  // Those fields can be forged, so we only read the reference, confirm with Interswitch, and bounce the browser to the website.
+  router.post('/api/pay/interswitch/return', { csrf: false, auth: false, raw: true, bodyLimit: 16 * 1024 }, async ctx => {
+    limit(ctx, 'isw-return', 60, 600000);
+    const form = new URLSearchParams((ctx.rawBody || Buffer.alloc(0)).toString('utf8'));
+    const ref = String(form.get('txnref') || form.get('txnRef') || '');
+    const site = app.origin(ctx);
+    if (!core.REF_RE.test(ref)) return ctx.redirect(`${site}/`, 303);
+    const order = await cols.orders.findOne({ ref }, P);
+    if (order && order.gateway === 'interswitch' && order.status !== 'paid') {
+      // Confirm now so the ticket is ready when the page loads. Any problem is shown by the return page, which asks again.
+      try { await confirmWithGateway(order); } catch (e) { if (!(e instanceof HttpError)) console.error('Interswitch return could not confirm', ref, e.message); }
+    }
+    ctx.redirect(`${site}/pay/return?reference=${encodeURIComponent(ref)}`, 303);
+  });
+
+  // Interswitch webhook (set it up in Quickteller Business > Developer tools). HMAC-SHA512 of the raw body in X-Interswitch-Signature.
+  // We only use it as a nudge to requery: the amount and status come from Interswitch's API, not from this payload.
+  router.post('/api/webhooks/interswitch', { csrf: false, auth: false, raw: true, bodyLimit: 256 * 1024 }, async ctx => {
+    const isw = gateways.interswitch;
+    if (!isw || !app.interswitch.validSignature(ctx.rawBody || Buffer.alloc(0), ctx.req.headers['x-interswitch-signature'])) throw new HttpError(401, 'Bad signature');
+    let evt; try { evt = JSON.parse(ctx.rawBody.toString('utf8')); } catch { throw new HttpError(400, 'Bad payload'); }
+    ctx.binary(200, Buffer.alloc(0), {}); // Interswitch wants a bare 200 straight away; the work happens after
+    try {
+      const d = evt && evt.data;
+      const ref = String((d && d.merchantReference) || (evt && evt.uuid) || '');
+      if (evt && evt.event === 'TRANSACTION.COMPLETED' && core.REF_RE.test(ref)) {
+        const order = await cols.orders.findOne({ ref }, P);
+        if (order && order.gateway === 'interswitch' && order.status !== 'paid') {
+          if (d && d.paymentId && !order.gatewayPaymentId) await cols.orders.updateOne({ ref }, { $set: { gatewayPaymentId: String(d.paymentId) } });
+          await confirmWithGateway(order);
+        }
+      }
+    } catch (e) { console.error('Interswitch webhook could not fulfil:', e.message); }
   });
 
   /* ----- tickets (a ticket code works like a bearer token, so codes are long and random) ----- */

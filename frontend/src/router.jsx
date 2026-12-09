@@ -1,17 +1,20 @@
 // A tiny History-API router (no dependency). Routes are matched top to bottom; ":name" captures a path segment.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
+// true when the last navigation was the browser's back/forward button (pages use it to restore their scroll position)
+export const nav = { pop: false };
 const RouterCtx = createContext(null);
 const ParamsCtx = createContext({});
 
 export function Router({ children }) {
   const [loc, setLoc] = useState({ pathname: location.pathname, search: location.search });
   useEffect(() => {
-    const onPop = () => setLoc({ pathname: location.pathname, search: location.search });
+    const onPop = () => { nav.pop = true; setLoc({ pathname: location.pathname, search: location.search }); };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
   const navigate = useCallback((to, { replace = false, scroll = true } = {}) => {
+    nav.pop = false;
     const url = new URL(to, location.origin);
     history[replace ? 'replaceState' : 'pushState'](null, '', url.pathname + url.search + url.hash);
     setLoc({ pathname: url.pathname, search: url.search });

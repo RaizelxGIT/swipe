@@ -170,7 +170,7 @@ module.exports = function hostRoutes(app) {
     return { ok: true };
   });
 
-  /* ----- cancelling: buyers get every naira back, the organiser covers Paystack's non-refundable fees ----- */
+  /* ----- cancelling: buyers get every naira back, the organiser covers the gateway's non-refundable fees ----- */
   router.get('/api/host/events/:id/cancel-preview', auth, async ctx => {
     const e = await ownEvent(ctx);
     if (e.status === 'cancelled') throw new HttpError(409, 'This event is already cancelled.');
@@ -247,7 +247,7 @@ module.exports = function hostRoutes(app) {
     return {
       event: ownerEvent(e), totals: stats.totals(tiers, orders, tickets, refs), tiers: stats.tierStats(tiers, orders, tickets, refs),
       salesByDay: stats.salesByDay(orders, 30), recent, views, conversion: views ? Math.min(100, Math.round((orders.length / views) * 1000) / 10) : 0,
-      refundsPending: refs.filter(r => r.status === 'pending').length, refundsFailed: refs.filter(r => r.status === 'failed').length
+      refundsPending: refs.filter(r => r.status === 'pending' || r.status === 'manual').length, refundsFailed: refs.filter(r => r.status === 'failed').length
     };
   });
 

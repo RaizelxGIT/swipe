@@ -4,9 +4,11 @@ import { useAsync } from '../hooks.js';
 import { useSession } from '../session.jsx';
 import { useToast } from '../toast.jsx';
 import { Link, useNavigate, useParams } from '../router.jsx';
-import { cutoffLabel, fmtClock, fmtDate, money, naira } from '../lib/format.js';
-import { saveCodes } from '../lib/storage.js';
-import { Cover, ErrorNote, Loading, ShareButton } from '../components/ui.jsx';
+import { cutoffLabel, eventLink, fmtClock, fmtDate, fmtWhen, mapsLink, money, naira } from '../lib/format.js';
+import { saveCodes, store } from '../lib/storage.js';
+import { GATEWAY_INFO, goToPayment } from '../lib/payment.js';
+import { Cover, ErrorNote, Loading } from '../components/ui.jsx';
+import Icon from '../components/Icons.jsx';
 
 export default function EventPage() {
   const { id } = useParams();
@@ -22,7 +24,7 @@ export default function EventPage() {
 }
 
 function EventView({ e }) {
-  const { me } = useSession();
+  const { me, cfg } = useSession();
   const toast = useToast();
   const navigate = useNavigate();
   const draft = e.status === 'draft', cancelled = e.status === 'cancelled';
@@ -31,75 +33,134 @@ function EventView({ e }) {
   const [qty, setQty] = useState(1);
   const [buyer, setBuyer] = useState(me ? me.name : '');
   const [email, setEmail] = useState(me ? me.email : '');
+  const gateways = cfg.gateways || [];
+  const [gateway, setGateway] = useState(() => { const s = store.get('swipe_gateway', ''); return gateways.some(g => g.id === s) ? s : (gateways[0] || {}).id || ''; });
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false); // the checkout sheet on phones
+  const [more, setMore] = useState(false);
   const tier = e.tiers.find(t => t.id === tierId) || null;
   const max = tier ? Math.max(1, Math.min(10, tier.remaining)) : 1;
   const q = Math.min(qty, max);
   const total = tier ? tier.price * q : 0;
+  const gw = gateways.find(g => g.id === gateway) || gateways[0] || null;
+  const cheapest = e.tiers.filter(t => !t.soldOut).reduce((m, t) => Math.min(m, t.price), Infinity);
+
+  // Keep the page from scrolling behind the sheet; coming back from the payment page must not leave the button stuck.
+  useEffect(() => { document.body.classList.toggle('lock', open); return () => document.body.classList.remove('lock'); }, [open]);
+  useEffect(() => { const back = ev => { if (ev.persisted) setBusy(false); }; window.addEventListener('pageshow', back); return () => window.removeEventListener('pageshow', back); }, []);
+  useEffect(() => { if (!open) return undefined; const k = ev => { if (ev.key === 'Escape') setOpen(false); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [open]);
 
   async function submit(ev) {
     ev.preventDefault();
     if (!buyer.trim() || !email.trim()) return toast('Enter your name and email');
+    if (total > 0 && !gw) return toast('Online payment isn’t available right now');
     setBusy(true);
     try {
-      const r = await api('/api/orders', { method: 'POST', body: { eventId: e.id, tierId, quantity: q, name: buyer, email } });
-      if (r.authorizationUrl) {
-        const u = new URL(r.authorizationUrl);
-        if (u.protocol !== 'https:' || !u.hostname.endsWith('paystack.com')) throw new Error('Unexpected payment address. Please try again.');
-        window.location.href = u.href;
-        return;
-      }
+      const body = { eventId: e.id, tierId, quantity: q, name: buyer, email };
+      if (total > 0) { body.gateway = gw.id; store.set('swipe_gateway', gw.id); }
+      const r = await api('/api/orders', { method: 'POST', body });
+      if (r.authorizationUrl || r.form) { goToPayment(r); return; } // leaves the page; busy stays on until it does
       const codes = r.tickets.map(t => t.code);
       saveCodes(codes);
       navigate(`/ticket/${codes[0]}?new=${codes.length}`);
     } catch (err) { toast(err.message); setBusy(false); }
   }
 
+  async function share() {
+    const url = eventLink(e.id);
+    if (navigator.share) { try { await navigator.share({ title: e.title, text: `${e.title} on ${fmtDate(e.startsAt)}`, url }); } catch { /* cancelled */ } return; }
+    try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { toast(url); }
+  }
+
+  const longDesc = (e.description || '').length > 260;
+  const canBuy = !draft && !cancelled;
+  const label = total > 0 ? `Pay ${money(total)}` : 'Get free ticket';
+
   return (
     <>
-      <Link className="back" to="/">‹ All events</Link>
-      {draft ? <div className="banner">This is a draft preview. Only you can see it. Publish it from your dashboard to open sales.</div> : null}
-      {cancelled ? <div className="banner bad">This event was cancelled. If you bought a ticket, your refund is issued automatically.</div> : null}
-      <Cover imageUrl={e.imageUrl} label={e.categoryLabel} />
-      <div className="split">
-        <div>
-          <span className="pill">{e.categoryLabel}</span>
-          <h1 style={{ marginTop: 12 }}>{e.title}</h1>
-          <dl className="facts">
-            <div><dt>When</dt><dd>{fmtDate(e.startsAt)} <span className="note">until {fmtClock(e.endsAt)}</span></dd></div>
-            <div><dt>Where</dt><dd>{e.venue}, {e.city}{e.address ? <div className="note">{e.address}</div> : null}</dd></div>
-            <div><dt>Hosted by</dt><dd>{e.hostName}</dd></div>
-            <div><dt>Refunds</dt><dd>{e.refundPolicy ? <>Until {fmtDate(e.refundPolicy.deadline)} <span className="note">({cutoffLabel(e.refundPolicy.cutoffHours)})</span></> : 'No refunds'}</dd></div>
-          </dl>
-          {e.description ? <p className="desc">{e.description}</p> : null}
-          <p style={{ marginTop: 24 }}><ShareButton eventId={e.id} title={e.title} text={`${e.title} on ${fmtDate(e.startsAt)}`}>Share this event</ShareButton></p>
-        </div>
-        {draft || cancelled ? null : !firstOpen ? (
-          <div className="panel sticky"><h2>Sold out</h2><p className="note">All tickets for this event have been claimed.</p></div>
-        ) : (
-          <form id="buy" className="panel sticky" noValidate onSubmit={submit}>
-            <h2>Tickets</h2>
-            <div className="tiers" role="radiogroup" aria-label="Ticket type">
-              {e.tiers.map(t => {
-                const note = t.soldOut ? 'Sold out' : t.remaining <= 10 ? `${t.remaining} left` : '';
-                return (
-                  <label key={t.id} className={`tier ${t.soldOut ? 'off' : ''} ${t.id === tierId ? 'on' : ''}`}>
-                    <input type="radio" name="tier" value={t.id} disabled={t.soldOut} checked={t.id === tierId} onChange={() => setTierId(t.id)} />
-                    <span className="t"><b>{t.name}</b>{t.description ? <span>{t.description}</span> : null}{note ? <span>{note}</span> : null}</span>
-                    <span className="p">{naira(t.price)}</span>
-                  </label>
-                );
-              })}
+      <Cover imageUrl={e.imageUrl} label={e.categoryLabel}>
+        <Link className="fab l" to="/" aria-label="Back to events"><Icon name="back" /></Link>
+        <button className="fab r" type="button" aria-label="Share this event" onClick={share}><Icon name="share" /></button>
+      </Cover>
+      <div className="evbody">
+        {draft ? <div className="banner" style={{ margin: 0 }}>This is a draft preview. Only you can see it. Publish it from your dashboard to open sales.</div> : null}
+        {cancelled ? <div className="banner bad" style={{ margin: 0 }}>This event was cancelled. If you bought a ticket, your refund is issued automatically.</div> : null}
+        <div className="evlayout">
+          <div style={{ display: 'grid', gap: 18 }}>
+            <div style={{ display: 'grid', gap: 10 }}>
+              <span className="pill">{e.categoryLabel}</span>
+              <h1>{e.title}</h1>
             </div>
-            <label>Tickets<select name="qty" value={q} onChange={ev => setQty(Number(ev.target.value))}>{Array.from({ length: max }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}</select></label>
-            <label>Full name<input name="buyer" required autoComplete="name" maxLength={80} value={buyer} onChange={ev => setBuyer(ev.target.value)} /></label>
-            <label>Email<input name="email" type="email" required autoComplete="email" maxLength={254} value={email} onChange={ev => setEmail(ev.target.value)} /></label>
-            <div className="total"><span>Total</span><span id="tot">{total > 0 ? money(total) : 'Free'}</span></div>
-            <button className="btn block" id="pay" type="submit" disabled={busy}>{busy ? 'Please wait…' : total > 0 ? `Pay ${money(total)}` : 'Get free ticket'}</button>
-            <p className="note">{total > 0 ? 'Secure card payment by Paystack. Your ticket appears right after.' : 'Your QR ticket appears right after.'}</p>
-          </form>
-        )}
+            <ul className="facts">
+              <li><span className="fi"><Icon name="calendar" /></span><div><b>{fmtWhen(e.startsAt)}</b><span>Until {fmtClock(e.endsAt)}</span></div></li>
+              <li><span className="fi"><Icon name="pin" /></span><div><b>{e.venue}</b><span>{[e.address, e.city].filter(Boolean).join(', ')}</span><br /><a href={mapsLink(e)} target="_blank" rel="noopener noreferrer">Open in Maps</a></div></li>
+              <li><span className="fi"><Icon name="user2" /></span><div><b>{e.hostName}</b><span>Organiser</span></div></li>
+              <li><span className="fi"><Icon name="shield" /></span><div><b>{e.refundPolicy ? 'Refunds available' : 'No refunds'}</b><span>{e.refundPolicy ? `Until ${fmtDate(e.refundPolicy.deadline)} (${cutoffLabel(e.refundPolicy.cutoffHours)})` : 'The organiser doesn’t offer refunds for this event'}</span></div></li>
+            </ul>
+            {e.description ? (
+              <div className="about"><h2>About</h2><p className={`desc ${longDesc && !more ? 'clamp' : ''}`}>{e.description}</p>{longDesc ? <button className="linkbtn" type="button" style={{ justifySelf: 'start', color: 'var(--acc)' }} onClick={() => setMore(!more)}>{more ? 'Show less' : 'Read more'}</button> : null}</div>
+            ) : null}
+          </div>
+
+          {canBuy ? (!firstOpen ? (
+            <aside><div className="panel soldout"><h2>Sold out</h2><p className="note">All tickets for this event have been claimed.</p></div></aside>
+          ) : (
+            <aside>
+              <form id="buy" className={`buy ${open ? 'open' : ''}`} noValidate onSubmit={submit} aria-label="Get tickets">
+                <div className="head"><h2>Get tickets</h2><button type="button" aria-label="Close" onClick={() => setOpen(false)}><Icon name="close" /></button></div>
+                <h2 className="dtitle">Tickets</h2>
+                <div className="tiers" role="radiogroup" aria-label="Ticket type">
+                  {e.tiers.map(t => (
+                    <label key={t.id} className={`tier ${t.soldOut ? 'off' : ''} ${t.id === tierId ? 'on' : ''}`}>
+                      <input type="radio" name="tier" value={t.id} disabled={t.soldOut} checked={t.id === tierId} onChange={() => setTierId(t.id)} />
+                      <span className="rd" />
+                      <span className="t"><b>{t.name}</b>{t.description ? <span>{t.description}</span> : null}{t.soldOut ? <span>Sold out</span> : t.remaining <= 10 ? <span className="low">Only {t.remaining} left</span> : null}</span>
+                      <span className="p">{naira(t.price)}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="qty"><b>Tickets</b>
+                  <div className="stepper">
+                    <button type="button" aria-label="One fewer" disabled={q <= 1} onClick={() => setQty(q - 1)}><Icon name="minus" /></button>
+                    <output aria-live="polite" id="qty">{q}</output>
+                    <button type="button" aria-label="One more" disabled={q >= max} onClick={() => setQty(q + 1)}><Icon name="plus" /></button>
+                  </div>
+                </div>
+                <label>Full name<input name="buyer" required autoComplete="name" maxLength={80} value={buyer} onChange={ev => setBuyer(ev.target.value)} /></label>
+                <label>Email <small>you’ll need it if you ask for a refund</small><input name="email" type="email" inputMode="email" required autoComplete="email" maxLength={254} value={email} onChange={ev => setEmail(ev.target.value)} /></label>
+                {total > 0 && gateways.length > 1 ? (
+                  <fieldset className="paywith" style={{ border: 0, padding: 0, margin: 0 }}>
+                    <legend style={{ fontWeight: 700, fontSize: '.92rem', padding: 0, marginBottom: 10 }}>Pay with</legend>
+                    {gateways.map(g => (
+                      <label key={g.id} className={`gw ${g.id === (gw && gw.id) ? 'on' : ''}`}>
+                        <input type="radio" name="gateway" value={g.id} checked={g.id === (gw && gw.id)} onChange={() => setGateway(g.id)} />
+                        <span className={`logo ${g.id}`} aria-hidden="true">{g.label[0]}</span>
+                        <span className="gt"><b>{g.label}</b><span>{(GATEWAY_INFO[g.id] || {}).note || 'Card or bank'}</span></span>
+                        <span className="rd" />
+                      </label>
+                    ))}
+                  </fieldset>
+                ) : null}
+                <div className="paybar">
+                  <div className="total"><span>Total</span><span id="tot">{total > 0 ? money(total) : 'Free'}</span></div>
+                  <button className="btn block big" id="pay" type="submit" disabled={busy || (total > 0 && !gw)}>{busy ? (total > 0 ? `Taking you to ${gw ? gw.label : 'payment'}…` : 'Please wait…') : total > 0 && !gw ? 'Payments unavailable' : label}</button>
+                  <p className="note" style={{ textAlign: 'center' }}>{total > 0 ? (gw ? `Secure payment by ${gw.label}. Your ticket appears right after.` : 'Online payment isn’t switched on yet.') : 'Your QR ticket appears right after.'}</p>
+                </div>
+              </form>
+            </aside>
+          )) : null}
+        </div>
       </div>
+
+      {canBuy && firstOpen ? (
+        <>
+          {open ? <div className="scrim" onClick={() => setOpen(false)} /> : null}
+          <div className="buybar">
+            <div className="pr"><small>{cheapest === 0 ? 'Entry' : 'From'}</small><b>{naira(cheapest === Infinity ? 0 : cheapest)}</b></div>
+            <button className="btn big" type="button" aria-haspopup="dialog" aria-controls="buy" onClick={() => setOpen(true)}>Get tickets</button>
+          </div>
+        </>
+      ) : canBuy ? <div className="buybar"><div className="pr"><b>Sold out</b></div><button className="btn big" disabled>Sold out</button></div> : null}
     </>
   );
 }

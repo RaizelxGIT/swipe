@@ -9,6 +9,7 @@ import { fmtShort, money } from '../../lib/format.js';
 import { Loading } from '../../components/ui.jsx';
 
 const TABS = ['kyc', 'payouts', 'organisers', 'refunds'];
+const ACTION_LABEL = { turn_left: 'Turned head left', turn_right: 'Turned head right', blink: 'Blinked', open_mouth: 'Opened mouth' };
 
 export default function Admin() {
   const { me } = useSession();
@@ -27,7 +28,7 @@ export default function Admin() {
         <Link to="/admin/organisers" className={tab === 'organisers' ? 'on' : ''}>Organisers</Link>
         <Link to="/admin/refunds" className={tab === 'refunds' ? 'on' : ''}>Refund issues{badge(ov.refundsNeedingAttention)}</Link>
       </div>
-      {tab === 'kyc' ? <KycTab onChange={reload} /> : tab === 'payouts' ? <PayoutsTab onChange={reload} /> : tab === 'organisers' ? <OrganisersTab /> : <RefundsTab />}
+      {tab === 'kyc' ? <KycTab onChange={reload} /> : tab === 'payouts' ? <PayoutsTab onChange={reload} /> : tab === 'organisers' ? <OrganisersTab /> : <RefundsTab onChange={reload} />}
     </>
   );
 }
@@ -76,7 +77,20 @@ function KycDetail({ userId, onDecided }) {
         <dt>Payout account</dt><dd>{k.payoutAccount ? <>{k.payoutAccount.bankName} ••••{k.payoutAccount.last4} · {k.payoutAccount.accountName} {k.nameMatch === false ? <span className="pill bad">name differs from legal name</span> : k.nameMatch ? <span className="pill ok">name matches</span> : null}</> : 'Not added yet'}</dd>
         <dt>Status</dt><dd>{k.status}{k.rejectionReason ? ' · ' + k.rejectionReason : ''}</dd>
       </dl>
+      <h3>ID photo</h3>
       <img className="idimg" src={`/api/admin/kyc/${encodeURIComponent(userId)}/id-image`} alt="Submitted ID photo" />
+      <h3>Selfie check</h3>
+      {k.selfie ? (
+        <>
+          <p className="note">Compare the face below with the ID photo. The three small photos were taken while the person followed the on-screen instructions, in this order. Check that each one shows what was asked.</p>
+          <img className="idimg" style={{ maxWidth: 260 }} src={`/api/admin/kyc/${encodeURIComponent(userId)}/selfie`} alt="Submitted selfie" />
+          <div className="evidence">
+            {k.liveness.steps.map((s, i) => (
+              <figure key={i}><img src={`/api/admin/kyc/${encodeURIComponent(userId)}/liveness/${i}`} alt={`Evidence photo ${i + 1}: ${ACTION_LABEL[s.id] || s.id}`} /><figcaption>{i + 1}. {ACTION_LABEL[s.id] || s.id}</figcaption></figure>
+            ))}
+          </div>
+        </>
+      ) : <p className="note">No selfie: this was submitted before selfie checks were added.</p>}
       {k.status === 'pending' ? (
         <>
           <label>Reason (required to reject)<input id="kreason" maxLength={300} placeholder="e.g. ID photo is blurry" value={reason} onChange={e => setReason(e.target.value)} /></label>
@@ -150,15 +164,24 @@ function OrganiserRow({ u, tierName, onSaved }) {
   );
 }
 
-function RefundsTab() {
-  const { data: d } = useAsync(() => api('/api/admin/refunds'), []);
+function RefundsTab({ onChange }) {
+  const toast = useToast();
+  const { data: d, reload } = useAsync(() => api('/api/admin/refunds'), []);
+  const [note, setNote] = useState({});
   if (!d) return <Loading />;
+  const done = async (url, key, msg) => {
+    try { await api(url, { method: 'POST', body: { note: (note[key] || '').trim() } }); toast(msg); reload(); onChange && onChange(); } catch (e) { toast(e.message); }
+  };
+  const noteBox = key => <input aria-label="Note" placeholder="Note (e.g. dashboard ref)" maxLength={120} value={note[key] || ''} onChange={e => setNote({ ...note, [key]: e.target.value })} style={{ minWidth: 150 }} />;
   return (
     <>
-      <h2 style={{ marginBottom: 12 }}>Refunds Paystack couldn’t complete</h2>
-      {d.failedRefunds.length ? <div className="tablewrap"><table><tbody>{d.failedRefunds.map(r => <tr key={r.ref}><td className="code">{r.ref}</td><td>{money(r.amount)}</td><td className="note">{fmtShort(r.createdAt)}</td></tr>)}</tbody></table></div> : <p className="note">None.</p>}
+      <h2 style={{ marginBottom: 6 }}>Refunds to send by hand</h2>
+      <p className="note" style={{ marginBottom: 12 }}>The buyer is already shown as refunded here. Send the money from the gateway’s dashboard (for Interswitch: Quickteller Business, find the payment by the order reference or payment ID), then mark it sent.</p>
+      {d.manualRefunds.length ? <div className="tablewrap"><table><thead><tr><th>Gateway</th><th>Order</th><th>Payment ID</th><th>Amount</th><th>Buyer</th><th /></tr></thead><tbody>{d.manualRefunds.map(r => <tr key={r.ref}><td>{r.gateway}</td><td className="code">{r.orderRef}</td><td className="code">{r.paymentId || '–'}</td><td>{money(r.amount)}</td><td>{r.email}</td><td><div className="inline">{noteBox(r.ref)}<button className="btn small" type="button" onClick={() => done(`/api/admin/refunds/${encodeURIComponent(r.ref)}/done`, r.ref, 'Marked as sent')}>Mark sent</button></div></td></tr>)}</tbody></table></div> : <p className="note">None waiting.</p>}
+      <h2 style={{ margin: '24px 0 12px' }}>Refunds the gateway couldn’t complete</h2>
+      {d.failedRefunds.length ? <div className="tablewrap"><table><tbody>{d.failedRefunds.map(r => <tr key={r.ref}><td>{r.gateway}</td><td className="code">{r.ref}</td><td>{money(r.amount)}</td><td className="note">{fmtShort(r.createdAt)}</td></tr>)}</tbody></table></div> : <p className="note">None.</p>}
       <h2 style={{ margin: '24px 0 12px' }}>Payments that arrived after an event sold out or was cancelled</h2>
-      {d.ordersNeedingRefund.length ? <><div className="tablewrap"><table><tbody>{d.ordersNeedingRefund.map(o => <tr key={o.ref}><td className="code">{o.ref}</td><td>{money(o.amount)}</td><td>{o.email}</td><td className="note">{fmtShort(o.createdAt)}</td></tr>)}</tbody></table></div><p className="note" style={{ marginTop: 8 }}>Refund these from the Paystack dashboard using the order reference.</p></> : <p className="note">None.</p>}
+      {d.ordersNeedingRefund.length ? <><div className="tablewrap"><table><tbody>{d.ordersNeedingRefund.map(o => <tr key={o.ref}><td>{o.gateway}</td><td className="code">{o.ref}</td><td>{money(o.amount)}</td><td>{o.email}</td><td><div className="inline">{noteBox(o.ref)}<button className="btn small ghost" type="button" onClick={() => done(`/api/admin/orders/${encodeURIComponent(o.ref)}/refunded`, o.ref, 'Marked as refunded')}>Mark refunded</button></div></td></tr>)}</tbody></table></div><p className="note" style={{ marginTop: 8 }}>Refund these from the gateway’s dashboard using the order reference, then mark them refunded.</p></> : <p className="note">None.</p>}
     </>
   );
 }

@@ -2,12 +2,14 @@
 const crypto = require('crypto');
 const { start } = require('../server');
 const { createPaystack } = require('../lib/paystack');
+const { createInterswitch } = require('../lib/interswitch');
 const { HttpError } = require('../lib/errors');
 const { estimateFeeKobo } = require('../lib/fees');
 
 const SECRET = 'sk_test_fake';
+const ISW_WEBHOOK_SECRET = 'isw-webhook-secret';
 function makeFakes() {
-  const log = { init: [], refunds: [], verifyStatus: 'success', refundFail: false, refundRefs: new Set() };
+  const log = { init: [], refunds: [], verifyStatus: 'success', refundFail: false, refundRefs: new Set(), iswPaid: new Map(), iswRefunds: [], iswTokens: 0 };
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   const fetchImpl = async (url, init) => {
     const body = init.body ? JSON.parse(init.body) : null;
@@ -33,13 +35,29 @@ function makeFakes() {
     if (url.includes('/bank?')) return json(200, { status: true, data: [{ name: 'Guaranty Trust Bank', code: '058' }, { name: 'Access Bank', code: '044' }] });
     throw new Error('unexpected fetch ' + url);
   };
+  // Fake Interswitch: tests mark a reference as paid with log.iswPaid.set(ref, { code, amount, paymentId }).
+  const iswFetch = async (url, init = {}) => {
+    const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
+    if (url.includes('gettransaction.json')) {
+      const q = new URL(url).searchParams, ref = q.get('transactionreference');
+      const hit = log.iswPaid.get(ref);
+      if (!hit) return json(200, { ResponseCode: 'Z25', ResponseDescription: 'Transaction not found' });
+      return json(200, { Amount: hit.amount, MerchantReference: ref, PaymentReference: `UBA|WEB|MX1|01-01-2026|${hit.paymentId || 4455001}|1`, ResponseCode: hit.code, ResponseDescription: 'Approved' });
+    }
+    if (url.includes('/oauth/token')) { log.iswTokens++; return json(200, { access_token: 'tok_' + log.iswTokens, expires_in: 3600 }); }
+    if (url.includes('/refunds')) {
+      const body = JSON.parse(init.body); log.iswRefunds.push({ ...body, auth: init.headers.Authorization });
+      return json(200, { refundReference: body.refundReference, refundStatus: 'PENDING' });
+    }
+    throw new Error('unexpected interswitch fetch ' + url);
+  };
   const google = { enabled: true, verify: async t => { if (!t.startsWith('good.')) throw new HttpError(401, 'Google sign-in failed. Try again.'); return { sub: 'g-' + t, email: t.split('.')[1] + '@example.com', name: 'Gee User' }; } };
-  return { log, fetchImpl, google };
+  return { log, fetchImpl, iswFetch, google };
 }
 
-async function setup(config = {}) {
+async function setup(config = {}, { interswitch: iswOpts } = {}) {
   const f = makeFakes();
-  const srv = await start({ config: { port: 0, memory: true, appUrl: '', limitScale: 1000, ...config }, env: {}, seed: false, paystack: createPaystack({ secret: SECRET, fetchImpl: f.fetchImpl }), google: f.google });
+  const srv = await start({ config: { port: 0, memory: true, appUrl: '', limitScale: 1000, ...config }, env: {}, seed: false, paystack: createPaystack({ secret: SECRET, fetchImpl: f.fetchImpl }), interswitch: createInterswitch(iswOpts === false ? {} : { merchantCode: 'MX_TEST', payItemId: 'PI_TEST', webhookSecret: ISW_WEBHOOK_SECRET, clientId: 'cid', clientSecret: 'csecret', fetchImpl: f.iswFetch, ...(iswOpts || {}) }), google: f.google });
   const base = 'http://localhost:' + srv.port;
   class Client {
     constructor() { this.cookie = ''; }
@@ -90,6 +108,10 @@ async function setup(config = {}) {
   const sign = payload => crypto.createHmac('sha512', SECRET).update(payload).digest('hex');
   const webhook = (event, data) => { const body = JSON.stringify({ event, data }); return fetch(base + '/api/webhooks/paystack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-paystack-signature': sign(body) }, body }); };
   const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await fn()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
-  return { srv, base, Client, signup, createEvent, buy, eventBody, future, webhook, waitFor, PW, ...f, close: () => srv.close() };
+  const iswSign = payload => crypto.createHmac('sha512', ISW_WEBHOOK_SECRET).update(payload).digest('hex');
+  const iswWebhook = (event, data, sig) => { const body = JSON.stringify({ event, data }); return fetch(base + '/api/webhooks/interswitch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-interswitch-signature': sig ?? iswSign(body) }, body }); };
+  // The customer's browser comes back from Interswitch with a form POST
+  const iswReturn = (fields) => fetch(base + '/api/pay/interswitch/return', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString(), redirect: 'manual' });
+  return { srv, base, Client, iswWebhook, iswReturn, signup, createEvent, buy, eventBody, future, webhook, waitFor, PW, ...f, close: () => srv.close() };
 }
 module.exports = { setup, makeFakes };

@@ -94,7 +94,7 @@ function Form({ ev }) {
           <datalist id="cities">{cfg.cities.map(c => <option key={c} value={c} />)}</datalist>
         </div>
         <div className="panel"><h2>Refunds</h2>
-          <p className="note">Let buyers cancel and get their money back until a cut-off you choose. Paystack doesn’t return its processing fee (about 1.5% + ₦100) on refunds, so that fee is deducted from refunds buyers ask for. If <em>you</em> cancel the event, every buyer is refunded in full and you cover the fees.</p>
+          <p className="note">Let buyers cancel and get their money back until a cut-off you choose. We treat the payment processing fee (about 1.5% on card payments, plus ₦100 on Paystack) as non-refundable, so it is deducted from refunds buyers ask for. If <em>you</em> cancel the event, every buyer is refunded in full and you cover the fees.</p>
           <label>Refund policy<select name="refund" value={f.refund} onChange={set('refund')}>
             <option value="none">No refunds</option>
             {cfg.refundCutoffOptions.map(h => <option key={h} value={String(h)} disabled={h < tier.minRefundCutoffHours}>Refundable {cutoffLabel(h)}</option>)}

@@ -2,7 +2,6 @@
 const { HttpError } = require('./errors');
 const { rid, randomToken, sha256 } = require('./security');
 const { CATEGORY_LABEL } = require('./constants');
-const { estimateFeeKobo } = require('./fees');
 
 const P = { projection: { _id: 0 } };
 const SESSION_MS = 14 * 86400000;
@@ -11,7 +10,7 @@ const REF_RE = /^SW-[a-f0-9]{24}$/;
 const CODE_RE = /^SWP-[A-F0-9]{16}$/;
 const normCode = v => String(typeof v === 'string' ? v : '').trim().toUpperCase().replace(/\s+/g, '');
 
-function createCore({ cols, paystack, config }) {
+function createCore({ cols, gateways, config }) {
   /* ----- users & sessions ----- */
   const publicUser = u => ({ id: u.id, name: u.name, email: u.email, tier: u.tier || 1, role: u.role || 'user' });
   async function createSession(userId) {
@@ -88,7 +87,10 @@ function createCore({ cols, paystack, config }) {
       if (prev.status === 'pending') await cols.tiers.updateOne({ id: prev.tierId }, { $inc: { sold: -prev.quantity } });
       let refunded = false;
       if (prev.amountKobo > 0) {
-        try { await paystack.refund({ transaction: ref, amountKobo: prev.amountKobo, reference: 'RF-' + ref, customerNote: 'Event cancelled', merchantNote: 'Payment arrived after the event was cancelled' }); refunded = true; }
+        try {
+          const r = await gateways.forOrder(prev).refund({ order: prev, amountKobo: prev.amountKobo, reference: 'RF-' + ref, customerNote: 'Event cancelled', merchantNote: 'Payment arrived after the event was cancelled' });
+          refunded = r.status !== 'manual' && r.status !== 'failed'; // "manual" stays in the admin's refund queue
+        }
         catch (e) { console.error('Auto-refund failed for', ref, e.message); }
       }
       await cols.orders.updateOne({ ref }, { $set: { status: refunded ? 'refunded' : 'refund_needed' } });
@@ -121,12 +123,13 @@ function createCore({ cols, paystack, config }) {
     return tickets;
   }
 
-  async function createOrder({ event, tier, quantity, name, email, callbackUrl }) {
+  // gateway: the payment gateway the buyer picked (null is fine for free tickets). urls: { web, api } return addresses.
+  async function createOrder({ event, tier, quantity, name, email, gateway, urls }) {
     const now = new Date();
     if (event.status !== 'published') throw new HttpError(404, 'Event not found');
     if (event.endsAt < now) throw new HttpError(410, 'This event has ended');
     if (tier.eventId !== event.id) throw new HttpError(404, 'Ticket type not found');
-    if (tier.price > 0 && !paystack.enabled) throw new HttpError(503, 'Card payments are not set up on this server yet.');
+    if (tier.price > 0 && !(gateway && gateway.enabled)) throw new HttpError(503, 'Card payments are not set up on this server yet.');
     if (!(await reserve(tier, quantity))) {
       const fresh = await cols.tiers.findOne({ id: tier.id }, P);
       const left = fresh ? Math.max(0, fresh.capacity - fresh.sold) : 0;
@@ -134,19 +137,19 @@ function createCore({ cols, paystack, config }) {
     }
     const ref = 'SW-' + rid(12);
     const amountKobo = tier.price * quantity * 100;
-    const order = { ref, eventId: event.id, tierId: tier.id, hostId: event.hostId, quantity, unitPrice: tier.price, amountKobo, name, email, status: 'pending', holdUntil: new Date(now.getTime() + HOLD_MS), createdAt: now };
+    const order = { ref, eventId: event.id, tierId: tier.id, hostId: event.hostId, quantity, unitPrice: tier.price, amountKobo, name, email, gateway: amountKobo > 0 ? gateway.id : null, status: 'pending', holdUntil: new Date(now.getTime() + HOLD_MS), createdAt: now };
     try { await cols.orders.insertOne({ ...order }); }
     catch (e) { await cols.tiers.updateOne({ id: tier.id }, { $inc: { sold: -quantity } }); throw e; }
     if (amountKobo === 0) return { tickets: await fulfillOrder(ref) };
     try {
-      const init = await paystack.initialize({ email, amountKobo, reference: ref, callbackUrl, metadata: { eventId: event.id, tier: tier.name, quantity } });
-      await cols.orders.updateOne({ ref }, { $set: { accessCode: init.access_code } });
-      return { reference: ref, authorizationUrl: init.authorization_url };
+      const init = await gateway.initialize({ reference: ref, amountKobo, email, name, urls, itemName: `${event.title} · ${tier.name}`, metadata: { eventId: event.id, tier: tier.name, quantity } });
+      if (init.accessCode) await cols.orders.updateOne({ ref }, { $set: { accessCode: init.accessCode } });
+      return { reference: ref, gateway: gateway.id, ...(init.authorizationUrl ? { authorizationUrl: init.authorizationUrl } : {}), ...(init.form ? { form: init.form } : {}) };
     } catch (e) { await releaseOrder(ref, 'failed'); throw e; }
   }
 
-  // Called with the data Paystack confirmed (verify API or signed webhook).
-  async function confirmPaid(ref, { amount, currency, fees }) {
+  // Called with the data the gateway confirmed (Paystack verify API / signed webhook, or an Interswitch requery).
+  async function confirmPaid(ref, { amount, currency, fees, gatewayPaymentId }) {
     const order = await cols.orders.findOne({ ref }, P);
     if (!order) throw new HttpError(404, 'Order not found');
     if (amount !== order.amountKobo || currency !== 'NGN') {
@@ -154,9 +157,9 @@ function createCore({ cols, paystack, config }) {
       await cols.orders.updateOne({ ref, status: { $in: ['pending', 'expired'] } }, { $set: { flag: 'amount_mismatch' } });
       throw new HttpError(402, 'The amount paid does not match this order. Contact the organiser.');
     }
-    // Paystack reports the processing fee it kept; fall back to the published rate card if it is missing.
-    const feeKobo = Number.isInteger(fees) && fees >= 0 ? fees : estimateFeeKobo(order.amountKobo);
-    await cols.orders.updateOne({ ref }, { $set: { feeKobo } });
+    // Paystack reports the processing fee it kept. Interswitch doesn't, so each gateway falls back to its own estimate.
+    const feeKobo = Number.isInteger(fees) && fees >= 0 ? fees : gateways.forOrder(order).estimateFeeKobo(order.amountKobo);
+    await cols.orders.updateOne({ ref }, { $set: { feeKobo, ...(gatewayPaymentId ? { gatewayPaymentId: String(gatewayPaymentId) } : {}) } });
     return fulfillOrder(ref);
   }
 

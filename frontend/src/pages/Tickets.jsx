@@ -3,10 +3,12 @@ import { api } from '../api.js';
 import { useAsync } from '../hooks.js';
 import { Link, useParams, useSearchParams } from '../router.jsx';
 import { useToast } from '../toast.jsx';
-import { eventLink, fmtDate, fmtShort, money } from '../lib/format.js';
+import { dayParts, eventLink, fmtDate, fmtWhen, icsFor, mapsLink, money } from '../lib/format.js';
 import { savedCodes } from '../lib/storage.js';
 import { scheduleInstallPrompt } from '../install.js';
 import { CopyButton, ErrorNote, Loading, ShareButton } from '../components/ui.jsx';
+import Icon from '../components/Icons.jsx';
+import Logo from '../components/Logo.jsx';
 
 const ticketState = (t, e) => (t.status === 'refunded' ? ['Refunded', 'warn'] : e && e.status === 'cancelled' ? ['Cancelled', 'bad'] : t.status === 'used' ? ['Used', 'warn'] : ['Valid', 'ok']);
 
@@ -15,22 +17,34 @@ export function MyTickets() {
   const { data, error, loading } = useAsync(() => (codes.length ? api('/api/tickets?codes=' + encodeURIComponent(codes.join(','))) : Promise.resolve([])), []);
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorNote error={error} />;
+  // upcoming first, then past/used ones
+  const now = Date.now();
+  const rank = ({ ticket: t, event: e }) => (t.status === 'valid' && e && new Date(e.endsAt) > now && e.status !== 'cancelled' ? 0 : 1);
+  const sorted = [...data].sort((a, b) => rank(a) - rank(b) || new Date(a.event?.startsAt || 0) - new Date(b.event?.startsAt || 0));
   return (
     <>
-      <div className="page-head"><h1 style={{ fontSize: '2rem' }}>My tickets</h1></div>
-      {data.length ? (
-        <div className="stack">
-          {data.map(({ ticket: t, event: e }) => {
+      <div className="page-head"><h1>My tickets</h1></div>
+      {sorted.length ? (
+        <div className="wallet">
+          {sorted.map(({ ticket: t, event: e }) => {
             const [label, tone] = ticketState(t, e);
+            const dead = label !== 'Valid';
+            const { day, month } = e ? dayParts(e.startsAt) : { day: '–', month: '' };
             return (
-              <Link key={t.code} className="item" to={`/ticket/${t.code}`}>
-                <div><strong>{e ? e.title : 'Event'}</strong><div className="meta">{e ? <span>{fmtShort(e.startsAt)}</span> : null}<span>{t.tierName} · <span className="code">{t.code}</span></span></div></div>
-                <span className={`pill ${tone}`}>{label}</span>
+              <Link key={t.code} className={`tk ${dead ? 'dead' : ''}`} to={`/ticket/${t.code}`}>
+                <div className="st"><b>{day}</b><i>{month}</i></div>
+                <div className="tb">
+                  <h3>{e ? e.title : 'Event'}</h3>
+                  <span className="m">{e ? fmtWhen(e.startsAt) : ''}</span>
+                  <span className="m">{t.tierName} · <span className={`pill ${tone}`}>{label}</span></span>
+                </div>
               </Link>
             );
           })}
         </div>
-      ) : <p className="empty">Tickets you buy on this device show up here. <Link to="/">Browse events</Link></p>}
+      ) : (
+        <div className="emptybox"><Logo variant="mark" height={54} className="mk" /><h2>No tickets yet</h2><p>Tickets you buy on this device show up here.</p><Link className="btn" to="/">Browse events</Link></div>
+      )}
     </>
   );
 }
@@ -38,6 +52,7 @@ export function MyTickets() {
 export function TicketPage() {
   const { code } = useParams();
   const [params] = useSearchParams();
+  const toast = useToast();
   const { data, error, loading, reload } = useAsync(() => api('/api/tickets/' + encodeURIComponent(code)), [code]);
   const n = Number(params.get('new')) || 0;
   const dead = !!data && (data.ticket.status === 'refunded' || (data.event && data.event.status === 'cancelled'));
@@ -48,21 +63,34 @@ export function TicketPage() {
   const [stLabel, stCls] = ticketState(t, e);
   const url = e ? eventLink(e.id) : '';
   const text = e ? `I’m going to ${e.title} on ${fmtDate(e.startsAt)}. Get your ticket here: ${url}` : '';
+  function addToCalendar() {
+    const blob = new Blob([icsFor(e, url)], { type: 'text/calendar' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'swipe-event.ics';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Opening your calendar…');
+  }
   return (
     <>
-      <Link className="back" to="/tickets">‹ My tickets</Link>
+      <Link className="back" to="/tickets"><Icon name="back" />My tickets</Link>
+      {n ? <div className="banner" style={{ background: 'var(--okbg)', color: 'var(--ok)', maxWidth: 400, margin: '0 auto 14px', textAlign: 'center', fontWeight: 700 }}>You’re in! {n > 1 ? `${n} tickets are ready.` : 'Your ticket is ready.'}</div> : null}
       <article className={`ticket ${dead ? 'dead' : ''}`}>
         <div className="head">
           <span className={`pill ${stCls}`}>{stLabel}</span>
           <h1>{e ? e.title : 'Event'}</h1>
-          <div className="meta">{e ? <><span>{fmtDate(e.startsAt)}</span><span>{e.venue}, {e.city}</span></> : null}<span>{t.name} · {t.tierName}</span></div>
+          <div className="meta">{e ? <><span>{fmtWhen(e.startsAt)}</span><span>{e.venue}, {e.city}</span></> : null}<span>{t.name} · {t.tierName}</span></div>
         </div>
         <div className="tear" />
         <div className="body">
-          {dead ? <p className="deadmsg">{t.status === 'refunded' ? 'This ticket was refunded and can no longer be used.' : 'This event was cancelled.'}</p> : qr ? <img src={qr} alt={`QR code for ticket ${t.code}`} /> : null}
+          {dead ? <p className="deadmsg">{t.status === 'refunded' ? 'This ticket was refunded and can no longer be used.' : 'This event was cancelled.'}</p> : qr ? <div className="qrbox"><img src={qr} alt={`QR code for ticket ${t.code}`} /></div> : null}
           <div className="code">{t.code}</div>
-          {dead ? null : <p className="note">Show this code at the entrance.</p>}
-          {!dead && qr ? <a className="btn ghost small" href={qr} download={`${t.code}.png`}>Save QR image</a> : null}
+          {dead ? null : <p className="note">Show this code at the entrance. Turn your screen brightness up.</p>}
+          {!dead && e ? (
+            <div className="tkactions">
+              <button className="btn ghost small" type="button" onClick={addToCalendar}><Icon name="calAdd" />Add to calendar</button>
+              <a className="btn ghost small" href={mapsLink(e)} target="_blank" rel="noopener noreferrer"><Icon name="pin" />Directions</a>
+              {qr ? <a className="btn ghost small" href={qr} download={`${t.code}.png`}><Icon name="download" />Save QR</a> : null}
+            </div>
+          ) : null}
         </div>
       </article>
       {n > 1 ? <p className="note" style={{ textAlign: 'center', marginTop: 16 }}>You bought {n} tickets. <Link to="/tickets">See them all</Link></p> : null}

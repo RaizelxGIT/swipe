@@ -1,7 +1,7 @@
 /* Swipe service worker. Keeps the app shell and your tickets available offline.
    Built asset names carry a content hash, so cached copies never go stale. */
-const SHELL = 'swipe-shell-v1';
-const RUNTIME = 'swipe-runtime-v1';
+const SHELL = 'swipe-shell-v2';
+const RUNTIME = 'swipe-runtime-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => {

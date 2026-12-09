@@ -15,5 +15,7 @@ export default defineConfig({
       '^/e/': API // share links: the backend serves the link preview, then sends people to /event/<id>
     }
   },
-  build: { outDir: 'dist', sourcemap: false }
+  // assetsInlineLimit 0 keeps fonts as real files, so the CSP can stay strict (font-src 'self', no data: URLs).
+  // The face-detection engine is its own lazy chunk (only fetched when the selfie check opens), hence the larger size limit.
+  build: { outDir: 'dist', sourcemap: false, assetsInlineLimit: 0, chunkSizeWarningLimit: 1500 }
 });

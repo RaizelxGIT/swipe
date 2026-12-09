@@ -18,12 +18,12 @@ export default function HostOverview() {
           <h1 style={{ fontSize: '2rem' }}>Dashboard</h1>
           <p>Hi {me.name.split(' ')[0]}. Here’s how your events are doing. <Link to="/host/account" className="tierlink"><span className="pill dark">Tier {me.tier} · {tierName(me.tier)}</span></Link></p>
         </div>
-        <div className="actions"><Link className="btn ghost" to="/host/money">Payouts</Link><Link className="btn ghost" to="/host/account">Account & tier</Link><Link className="btn" to="/host/new">Create event</Link></div>
+        <div className="actions"><Link className="btn" to="/host/new">Create event</Link><Link className="btn ghost" to="/host/money">Payouts</Link><Link className="btn ghost" to="/host/account">Account & tier</Link></div>
       </div>
       {d.events.length ? (
         <>
           <div className="statgrid">
-            <StatCard value={money(t.revenue)} label="Ticket sales" sub={t.refundedAmount ? `After ${money(t.refundedAmount)} refunded` : 'Before Paystack fees'} />
+            <StatCard value={money(t.revenue)} label="Ticket sales" sub={t.refundedAmount ? `After ${money(t.refundedAmount)} refunded` : 'Before processing fees'} />
             <StatCard value={t.ticketsSold.toLocaleString('en-NG')} label="Tickets sold" sub={`of ${t.capacity.toLocaleString('en-NG')} available`} />
             <StatCard value={t.checkedIn.toLocaleString('en-NG')} label="Checked in" sub={`${pctOf(t.checkedIn, t.ticketsSold)}% of tickets sold`} />
             <StatCard value={t.views.toLocaleString('en-NG')} label="Event page views" sub={`${t.live} live event${t.live === 1 ? '' : 's'}`} />

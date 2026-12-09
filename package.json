@@ -10,6 +10,6 @@
     "demo": "npm run demo --prefix backend",
     "build": "npm run build --prefix frontend",
     "start": "node backend/server.js",
-    "test": "npm test --prefix backend"
+    "test": "npm test --prefix backend && npm test --prefix frontend"
   }
 }

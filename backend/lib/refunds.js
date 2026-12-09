@@ -1,4 +1,4 @@
-// Refunds: buyer-requested refunds, organiser cancellations, and Paystack refund status updates.
+// Refunds: buyer-requested refunds, organiser cancellations, and gateway refund status updates.
 const { HttpError } = require('./errors');
 const { rid } = require('./security');
 const { refundBreakdown } = require('./fees');
@@ -6,7 +6,7 @@ const { refundDeadline } = require('./ledger');
 
 const STALE_MS = 5 * 60000;
 
-function createRefunds({ cols, paystack, core }) {
+function createRefunds({ cols, gateways, core }) {
   const P = core.P;
   const loadTicketContext = async ticket => {
     const [order, event] = await Promise.all([cols.orders.findOne({ ref: ticket.orderRef }, P), cols.events.findOne({ id: ticket.eventId }, P)]);
@@ -58,13 +58,15 @@ function createRefunds({ cols, paystack, core }) {
     bd.status = 'processed';
     try {
       if (bd.refundKobo > 0) {
-        const r = await paystack.refund({
-          transaction: order.ref, amountKobo: bd.refundKobo, reference: 'RF-' + code,
+        const gw = gateways.forOrder(order);
+        const r = await gw.refund({
+          order, amountKobo: bd.refundKobo, reference: 'RF-' + code,
           customerNote: mode === 'organizer' ? `Event cancelled: ${event.title}`.slice(0, 120) : `Ticket refund: ${event.title}`.slice(0, 120),
           merchantNote: `Swipe ${mode === 'organizer' ? 'cancellation' : 'buyer'} refund for ticket ${code}`
         });
-        if (r.status === 'failed') throw new HttpError(502, 'Paystack could not start this refund. Try again shortly.');
-        bd.status = r.status === 'processed' ? 'processed' : 'pending';
+        if (r.status === 'failed') throw new HttpError(502, `${gw.label} could not start this refund. Try again shortly.`);
+        // "manual" = the gateway has no refund API set up here, so an admin sends it from the gateway's dashboard (see Admin > Refund issues).
+        bd.status = r.status === 'processed' ? 'processed' : r.status === 'manual' ? 'manual' : 'pending';
       }
     } catch (e) {
       await cols.tickets.updateOne({ code, refundState: 'refunding' }, { $set: { refundState: null } });

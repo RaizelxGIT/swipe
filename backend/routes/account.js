@@ -1,12 +1,19 @@
 // Organiser account: tier and progress, identity (KYC), payout bank account, balance and payout requests.
 const { HttpError } = require('../lib/errors');
 const { str, int, oneOf } = require('../lib/validate');
+const crypto = require('crypto');
 const { rid } = require('../lib/security');
 const { parseImageDataUrl } = require('../lib/images');
 const { TIERS, tierById, publicTier, metricsFor, earnedTier, progressTo } = require('../lib/tiers');
 const { computeBalance } = require('../lib/ledger');
 
 const MIN_PAYOUT = 1000;
+// Active liveness: the server picks a random sequence per attempt, the camera screen asks the person to do each action,
+// and the page sends back one small photo per completed action plus the selfie. Admins review those photos next to the ID.
+const LIVENESS_ACTIONS = ['turn_left', 'turn_right', 'blink', 'open_mouth'];
+const LIVENESS_STEPS = 3, CHALLENGE_TTL_MS = 10 * 60000, STEP_MIN_GAP_MS = 500, FIRST_STEP_MIN_MS = 1200, SESSION_MAX_MS = 5 * 60000;
+const FRAME_MAX_BYTES = 150 * 1024;
+const shuffled = a => { const x = [...a]; for (let i = x.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [x[i], x[j]] = [x[j], x[i]]; } return x; };
 const ID_TYPES = ['nin', 'passport', 'drivers_license', 'voters_card'];
 const norm = s => String(s).toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean);
 // Loose name match: at least two name parts in common (order and middle names don't matter).
@@ -53,7 +60,49 @@ module.exports = function accountRoutes(app) {
   });
 
   /* ----- identity verification ----- */
-  router.post('/api/host/kyc', { bodyLimit: 2.3 * 1024 * 1024 }, auth, async ctx => {
+  // Step 1 of the selfie check: a fresh random sequence of actions, different from the person's last attempt.
+  router.post('/api/host/kyc/challenge', auth, async ctx => {
+    limit(ctx, 'kyc-challenge', 20, 3600000, ctx.user.id);
+    if (!vault.enabled) throw new HttpError(503, 'Identity verification is not set up on this server yet.');
+    const existing = await cols.kyc.findOne({ userId: ctx.user.id }, P);
+    if (existing && (existing.status === 'pending' || existing.status === 'approved')) throw new HttpError(409, existing.status === 'approved' ? 'You are already verified.' : 'Your verification is already being reviewed.');
+    const last = await cols.kycChallenges.find({ userId: ctx.user.id }, P).sort({ createdAt: -1 }).limit(1).toArray();
+    let steps, tries = 0;
+    do { steps = shuffled(LIVENESS_ACTIONS).slice(0, LIVENESS_STEPS); tries++; } while (last[0] && last[0].steps.join() === steps.join() && tries < 20);
+    const now = new Date(), id = rid(12);
+    await cols.kycChallenges.insertOne({ id, userId: ctx.user.id, steps, createdAt: now, expiresAt: new Date(now.getTime() + CHALLENGE_TTL_MS), usedAt: null });
+    return { challengeId: id, steps, expiresInSeconds: CHALLENGE_TTL_MS / 1000 };
+  });
+
+  // Checks the evidence against the challenge we issued (right actions, right order, plausible timing, real images).
+  // This stops replays and hand-edited requests; it cannot prove a live face by itself, which is why admins see the frames too.
+  function readLiveness(b) {
+    const lv = b.liveness;
+    if (!lv || typeof lv !== 'object' || typeof lv.challengeId !== 'string' || !Array.isArray(lv.steps)) throw new HttpError(400, 'Do the selfie check before submitting.');
+    if (lv.steps.length !== LIVENESS_STEPS) throw new HttpError(400, 'The selfie check was incomplete. Try it again.');
+    if (typeof b.selfie !== 'string') throw new HttpError(400, 'Take your selfie before submitting.');
+    const selfie = parseImageDataUrl(b.selfie);
+    const steps = lv.steps.map(x => {
+      if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !Number.isFinite(x.ms)) throw new HttpError(400, 'The selfie check was incomplete. Try it again.');
+      return { id: x.id, ms: Math.round(x.ms), img: parseImageDataUrl(x.frame, { maxBytes: FRAME_MAX_BYTES }) };
+    });
+    return { challengeId: lv.challengeId, selfie, steps };
+  }
+  async function consumeChallenge(userId, lv, now) {
+    const ch = await cols.kycChallenges.findOneAndUpdate({ id: lv.challengeId, userId, usedAt: null, expiresAt: { $gt: now } }, { $set: { usedAt: now } }, { returnDocument: 'before', ...P });
+    if (!ch) throw new HttpError(400, 'That selfie check expired or was already used. Start it again.');
+    const bad = () => { throw new HttpError(400, 'The selfie check didn’t match what we asked for. Start it again.'); };
+    if (lv.steps.map(x => x.id).join() !== ch.steps.join()) bad();
+    let prev = 0;
+    for (const [i, x] of lv.steps.entries()) {
+      if (x.ms < (i === 0 ? FIRST_STEP_MIN_MS : prev + STEP_MIN_GAP_MS) || x.ms > SESSION_MAX_MS) bad();
+      prev = x.ms;
+    }
+    if (now.getTime() - new Date(ch.createdAt).getTime() < prev - 1500) bad(); // the camera session can't have lasted longer than the time since we issued the challenge
+    return ch;
+  }
+
+  router.post('/api/host/kyc', { bodyLimit: 3.4 * 1024 * 1024 }, auth, async ctx => {
     limit(ctx, 'kyc', 6, 86400000, ctx.user.id);
     if (!vault.enabled) throw new HttpError(503, 'Identity verification is not set up on this server yet.');
     const existing = await cols.kyc.findOne({ userId: ctx.user.id }, P);
@@ -72,12 +121,21 @@ module.exports = function accountRoutes(app) {
     if (!/^[A-Z0-9-]+$/.test(idNumber)) throw new HttpError(400, 'Enter a valid ID number');
     const address = { line: str(b.addressLine, { min: 5, max: 160, name: 'Address' }), city: str(b.city, { min: 2, max: 60, name: 'City' }), state: str(b.state, { min: 2, max: 60, name: 'State' }) };
     const { mime, buf } = parseImageDataUrl(b.idImage);
+    const live = readLiveness(b);
     const pa = await cols.payoutAccounts.findOne({ userId: ctx.user.id }, P);
-    const fileId = rid(12);
-    await cols.kycFiles.insertOne({ id: fileId, userId: ctx.user.id, mime, data: buf, createdAt: new Date() });
-    const doc = { userId: ctx.user.id, status: 'pending', legalName, dob, phone, address, idType, idNumberEnc: vault.encrypt(idNumber), idLast4: idNumber.slice(-4), fileId, nameMatch: pa ? namesMatch(legalName, pa.accountName) : null, submittedAt: new Date(), reviewedAt: null, reviewedBy: null, rejectionReason: null };
-    if (existing) { await cols.kycFiles.deleteOne({ id: existing.fileId }); await cols.kyc.updateOne({ userId: ctx.user.id }, { $set: doc }); }
-    else await cols.kyc.insertOne({ ...doc });
+    const now = new Date();
+    const ch = await consumeChallenge(ctx.user.id, live, now);
+    const save = async (img) => { const id = rid(12); await cols.kycFiles.insertOne({ id, userId: ctx.user.id, mime: img.mime, data: img.buf, createdAt: now }); return id; };
+    const fileId = await save({ mime, buf });
+    const selfieFileId = await save(live.selfie);
+    const liveness = { challengeId: ch.id, issuedAt: ch.createdAt, steps: [] };
+    for (const x of live.steps) liveness.steps.push({ id: x.id, ms: x.ms, fileId: await save(x.img) });
+    const doc = { userId: ctx.user.id, status: 'pending', legalName, dob, phone, address, idType, idNumberEnc: vault.encrypt(idNumber), idLast4: idNumber.slice(-4), fileId, selfieFileId, liveness, nameMatch: pa ? namesMatch(legalName, pa.accountName) : null, submittedAt: now, reviewedAt: null, reviewedBy: null, rejectionReason: null };
+    if (existing) {
+      const old = [existing.fileId, existing.selfieFileId, ...((existing.liveness && existing.liveness.steps) || []).map(x => x.fileId)].filter(Boolean);
+      for (const id of old) await cols.kycFiles.deleteOne({ id });
+      await cols.kyc.updateOne({ userId: ctx.user.id }, { $set: doc });
+    } else await cols.kyc.insertOne({ ...doc });
     ctx.json(201, { status: 'pending' });
   });
 

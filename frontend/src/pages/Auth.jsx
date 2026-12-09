@@ -4,6 +4,7 @@ import { Link, Navigate, useLocation, useNavigate, useSearchParams } from '../ro
 import { useSession } from '../session.jsx';
 import { useToast } from '../toast.jsx';
 import { loadScript } from '../lib/image.js';
+import Logo from '../components/Logo.jsx';
 
 export default function Auth() {
   const { pathname } = useLocation();
@@ -38,7 +39,8 @@ export default function Auth() {
   const other = (signup ? '/login' : '/signup') + (rawNext ? '?next=' + encodeURIComponent(rawNext) : '');
   return (
     <div className="panel narrow auth">
-      <div><h1>{signup ? 'Host on Swipe' : 'Welcome back'}</h1><p className="note">{signup ? 'Create an organiser account to publish events and sell tickets. Buying tickets never needs an account.' : 'Log in to manage your events.'}</p></div>
+      <div className="brand"><Logo variant="stack" height={92} /></div>
+      <div style={{ textAlign: 'center' }}><h1>{signup ? 'Host on Swipe' : 'Welcome back'}</h1><p className="note" style={{ marginTop: 6 }}>{signup ? 'Create an organiser account to publish events and sell tickets. Buying tickets never needs an account.' : 'Log in to manage your events.'}</p></div>
       {cfg.googleClientId ? <><div id="gbtn" ref={gbtn} /><div className="or">or use your email</div></> : null}
       <form id="af" className="stack" noValidate onSubmit={async ev => {
         ev.preventDefault(); setErr(''); setBusy(true);
@@ -46,12 +48,12 @@ export default function Auth() {
         catch (e) { setErr(e.message); setBusy(false); }
       }}>
         {signup ? <label>Your name<input name="name" autoComplete="name" required maxLength={60} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></label> : null}
-        <label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></label>
+        <label>Email<input name="email" type="email" inputMode="email" autoComplete="email" required maxLength={254} value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></label>
         <label>Password{signup ? <> <small>at least 10 characters</small></> : null}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} required maxLength={128} value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></label>
         <p className="err" id="err" role="alert">{err}</p>
-        <button className="btn block" type="submit" disabled={busy}>{signup ? 'Create account' : 'Log in'}</button>
+        <button className="btn block big" type="submit" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}</button>
       </form>
-      <p className="note">{signup ? <>Already have an account? <Link to={other}>Log in</Link></> : <>New here? <Link to={other}>Create an organiser account</Link></>}</p>
+      <p className="note" style={{ textAlign: 'center' }}>{signup ? <>Already have an account? <Link to={other}>Log in</Link></> : <>New here? <Link to={other}>Create an organiser account</Link></>}</p>
     </div>
   );
 }

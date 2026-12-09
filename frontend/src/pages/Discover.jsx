@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { useAsync } from '../hooks.js';
 import { useSession } from '../session.jsx';
-import { useSearchParams, Link } from '../router.jsx';
-import { lagosDate } from '../lib/format.js';
-import { EventCard } from '../components/ui.jsx';
+import { Link, nav, useSearchParams } from '../router.jsx';
+import { groupByDay, lagosDate } from '../lib/format.js';
+import { store } from '../lib/storage.js';
+import { EventCard, EventSkeleton } from '../components/ui.jsx';
+import Icon from '../components/Icons.jsx';
+import Logo from '../components/Logo.jsx';
+import Sheet from '../components/Sheet.jsx';
 
 function datePresets() {
   const dow = new Date(Date.now() + 3600000).getUTCDay(); // 0 Sun .. 6 Sat in Lagos
@@ -13,55 +16,164 @@ function datePresets() {
 }
 const DATE_CHIPS = [['today', 'Today'], ['weekend', 'This weekend'], ['week', 'Next 7 days'], ['month', 'Next 30 days']];
 
+// Remembers the feed, so coming back from an event lands on the same spot instead of reloading from the top.
+const memo = { key: '', items: [], page: 0, pages: 1, total: 0, y: 0 };
+
 export default function Discover() {
   const { cfg } = useSession();
   const [params, setParams] = useSearchParams();
-  const f = { q: params.get('q') || '', city: params.get('city') || '', category: params.get('category') || '', from: params.get('from') || '', to: params.get('to') || '', free: params.get('free') === '1' ? '1' : '', page: Math.max(1, parseInt(params.get('page'), 10) || 1) };
-  const [form, setForm] = useState({ q: f.q, city: f.city, from: f.from, to: f.to });
-  useEffect(() => { setForm({ q: f.q, city: f.city, from: f.from, to: f.to }); }, [f.q, f.city, f.from, f.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const f = useMemo(() => ({ q: params.get('q') || '', city: params.get('city') || '', category: params.get('category') || '', from: params.get('from') || '', to: params.get('to') || '', free: params.get('free') === '1' ? '1' : '' }), [params]);
   const presets = useMemo(datePresets, []);
-  const setFilters = patch => setParams({ ...f, page: '', ...patch });
-
-  const qs = new URLSearchParams(Object.entries({ q: f.q, city: f.city, category: f.category, from: f.from, to: f.to, free: f.free, page: f.page > 1 ? f.page : '' }).filter(([, v]) => v)).toString();
-  const { data, error, loading } = useAsync(() => api('/api/events?' + qs), [qs]);
-  const filtered = f.q || f.city || f.category || f.from || f.to || f.free;
   const dateOn = k => f.from === presets[k][0] && f.to === presets[k][1];
+  const set = useCallback(patch => setParams({ ...f, ...patch }), [f, setParams]);
+
+  // A city picked once is remembered (the "proximity" default); it is always visible as a chip and one tap to clear.
+  const first = useRef(true);
+  useEffect(() => {
+    if (!first.current) return;
+    first.current = false;
+    if (!params.toString() && store.get('swipe_city', '')) setParams({ city: store.get('swipe_city', '') });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---- search box: updates the feed as you type, without filling the browser history ---- */
+  const [q, setQ] = useState(f.q);
+  useEffect(() => { setQ(f.q); }, [f.q]);
+  useEffect(() => {
+    const t = setTimeout(() => { if (q.trim() !== f.q) set({ q: q.trim() }); }, 350);
+    return () => clearTimeout(t);
+  }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---- the feed: pages are appended as you scroll ---- */
+  const key = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
+  const restored = memo.key === key && memo.page > 0;
+  const [st, setSt] = useState(restored ? { items: memo.items, page: memo.page, pages: memo.pages, total: memo.total, loading: false, error: null } : { items: [], page: 0, pages: 1, total: 0, loading: true, error: null });
+  const busy = useRef(false);
+  const keyRef = useRef(key); keyRef.current = key;
+
+  const load = useCallback(async (page, k) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSt(s => ({ ...s, loading: true, error: null }));
+    try {
+      const qs = new URLSearchParams(k); if (page > 1) qs.set('page', page);
+      const d = await api('/api/events?' + qs.toString());
+      if (keyRef.current !== k) return; // the filters changed while this was loading
+      setSt(s => {
+        const items = page === 1 ? d.events : [...s.items, ...d.events.filter(e => !s.items.some(x => x.id === e.id))];
+        Object.assign(memo, { key: k, items, page: d.page, pages: d.pages, total: d.total });
+        return { items, page: d.page, pages: d.pages, total: d.total, loading: false, error: null };
+      });
+    } catch (e) { if (keyRef.current === k) setSt(s => ({ ...s, loading: false, error: e })); }
+    finally { busy.current = false; }
+  }, []);
+
+  const skipFirst = useRef(restored);
+  useEffect(() => {
+    if (skipFirst.current) { skipFirst.current = false; return; }
+    busy.current = false;
+    setSt({ items: [], page: 0, pages: 1, total: 0, loading: true, error: null });
+    load(1, key);
+  }, [key, load]);
+
+  useLayoutEffect(() => { if (restored && nav.pop) window.scrollTo(0, memo.y); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sentinel = useRef(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || st.loading || st.error || st.page >= st.pages) return undefined;
+    const io = new IntersectionObserver(es => { if (es[0].isIntersecting) load(st.page + 1, keyRef.current); }, { rootMargin: '700px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [st.page, st.pages, st.loading, st.error, load]);
+
+  const [sheet, setSheet] = useState(false);
+  const activeCount = [f.city, f.category, f.free, f.from || f.to].filter(Boolean).length;
+  const filtered = activeCount || f.q;
+  const groups = useMemo(() => groupByDay(st.items), [st.items]);
+  const clear = () => { store.set('swipe_city', ''); setQ(''); setParams({}); };
 
   return (
-    <>
-      <section className="hero"><h1>Find what’s on.</h1><p>Parties, ceremonies, concerts and more. Search by place and date, then get your ticket in a tap.</p></section>
-      <form className="searchbar" id="sf" role="search" onSubmit={e => { e.preventDefault(); setFilters({ q: form.q.trim(), city: form.city.trim(), from: form.from, to: form.to }); }}>
-        <label className="wide">Search<input name="q" type="search" placeholder="Event, venue or keyword" value={form.q} maxLength={60} onChange={e => setForm({ ...form, q: e.target.value })} /></label>
-        <label>City<input name="city" list="cities" placeholder="Any city" value={form.city} maxLength={40} autoComplete="off" onChange={e => setForm({ ...form, city: e.target.value })} /></label>
-        <label>From<input name="from" type="date" value={form.from} onChange={e => setForm({ ...form, from: e.target.value })} /></label>
-        <label>To<input name="to" type="date" value={form.to} onChange={e => setForm({ ...form, to: e.target.value })} /></label>
-        <button className="btn go" type="submit">Search</button>
-        <datalist id="cities">{cfg.cities.map(c => <option key={c} value={c} />)}</datalist>
-      </form>
-      <div className="chips" aria-label="Quick dates">
-        <button type="button" className={`chip ${!f.from && !f.to ? 'on' : ''}`} onClick={() => setFilters({ from: '', to: '' })}>Any date</button>
-        {DATE_CHIPS.map(([k, label]) => <button key={k} type="button" className={`chip ${dateOn(k) ? 'on' : ''}`} onClick={() => setFilters({ from: presets[k][0], to: presets[k][1] })}>{label}</button>)}
-        <button type="button" className={`chip ${f.free ? 'on' : ''}`} onClick={() => setFilters({ free: f.free ? '' : '1' })}>Free only</button>
+    <div onClickCapture={() => { memo.y = window.scrollY; }}>
+      <section className="hello"><h1>Find what’s on.</h1><p>Parties, ceremonies, concerts and more. Get your ticket in a tap.</p></section>
+      <div className="dhead">
+        <form className="searchrow" role="search" onSubmit={e => { e.preventDefault(); set({ q: q.trim() }); e.currentTarget.querySelector('input')?.blur(); }}>
+          <label className="search"><span className="sr">Search events</span><Icon name="search" />
+            <input name="q" type="search" enterKeyHint="search" placeholder="Search events, venues, artists" value={q} maxLength={60} autoComplete="off" onChange={e => setQ(e.target.value)} />
+          </label>
+          <button type="button" className="filterbtn" aria-label={activeCount ? `Filters, ${activeCount} on` : 'Filters'} onClick={() => setSheet(true)}><Icon name="sliders" />{activeCount ? <b>{activeCount}</b> : null}</button>
+        </form>
+        <div className="chips" aria-label="Quick filters">
+          <button type="button" className={`chip cityc ${f.city ? 'on' : ''}`} onClick={() => setSheet(true)}><Icon name="pin" />{f.city || 'Anywhere'}</button>
+          <button type="button" className={`chip ${dateOn('today') ? 'on' : ''}`} onClick={() => set(dateOn('today') ? { from: '', to: '' } : { from: presets.today[0], to: presets.today[1] })}>Today</button>
+          <button type="button" className={`chip ${dateOn('weekend') ? 'on' : ''}`} onClick={() => set(dateOn('weekend') ? { from: '', to: '' } : { from: presets.weekend[0], to: presets.weekend[1] })}>This weekend</button>
+          <button type="button" className={`chip ${f.free ? 'on' : ''}`} onClick={() => set({ free: f.free ? '' : '1' })}>Free</button>
+          {cfg.categories.map(c => <button key={c.id} type="button" className={`chip ${f.category === c.id ? 'on' : ''}`} onClick={() => set({ category: f.category === c.id ? '' : c.id })}>{c.label}</button>)}
+        </div>
       </div>
-      <div className="chips" aria-label="Categories">
-        <button type="button" className={`chip ${f.category ? '' : 'on'}`} onClick={() => setFilters({ category: '' })}>All categories</button>
-        {cfg.categories.map(c => <button key={c.id} type="button" className={`chip ${f.category === c.id ? 'on' : ''}`} onClick={() => setFilters({ category: c.id })}>{c.label}</button>)}
-      </div>
-      <div id="results">
-        {loading && !data ? <p className="empty">Searching…</p> : error && !data ? <p className="empty">{error.message}</p> : data && data.events.length ? (
+
+      <div id="results" aria-busy={st.loading}>
+        {st.error && !st.items.length ? (
+          <div className="emptybox"><h2>Couldn’t load events</h2><p>{st.error.message}</p><button className="btn" type="button" onClick={() => { busy.current = false; load(1, key); }}>Try again</button></div>
+        ) : st.loading && !st.items.length ? (
+          <div className="evgrid" style={{ marginTop: 14 }}><EventSkeleton /><EventSkeleton /><EventSkeleton /></div>
+        ) : st.items.length ? (
           <>
-            <div className="results-head"><span>{data.total} event{data.total === 1 ? '' : 's'}{filtered ? ' match your search' : ' coming up'}</span></div>
-            <div className="evgrid">{data.events.map(e => <EventCard key={e.id} e={e} />)}</div>
-            {data.pages > 1 ? (
-              <div className="pager">
-                <button className="btn ghost small" disabled={f.page <= 1} onClick={() => { setParams({ ...f, page: f.page - 1 }); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Previous</button>
-                <span>Page {data.page} of {data.pages}</span>
-                <button className="btn ghost small" disabled={f.page >= data.pages} onClick={() => { setParams({ ...f, page: f.page + 1 }); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Next</button>
-              </div>
-            ) : null}
+            <div className="resbar"><span>{st.total} event{st.total === 1 ? '' : 's'}{filtered ? ' match' : ' coming up'}</span>{filtered ? <button type="button" onClick={clear}>Clear all</button> : null}</div>
+            <div className="feed">
+              {groups.map(g => (
+                <section className="day" key={g.label}><h2>{g.label}</h2><div className="evgrid">{g.events.map(e => <EventCard key={e.id} e={e} />)}</div></section>
+              ))}
+            </div>
+            <div ref={sentinel} className="more" aria-live="polite">
+              {st.error ? <button className="btn ghost small" type="button" onClick={() => { busy.current = false; load(st.page + 1, key); }}>Couldn’t load more. Try again</button>
+                : st.page < st.pages ? <EventSkeleton /> : st.items.length > 6 ? 'You’re all caught up' : null}
+            </div>
           </>
-        ) : <p className="empty">{filtered ? 'No events match that search. Try another date, city or category.' : <>No events yet. Be the first to <Link to="/signup">host one</Link>.</>}</p>}
+        ) : (
+          <div className="emptybox">
+            <Logo variant="mark" height={54} className="mk" />
+            {filtered ? <><h2>Nothing matches yet</h2><p>Try another date, a different city or fewer filters.</p><button className="btn" type="button" onClick={clear}>Clear filters</button></>
+              : <><h2>No events yet</h2><p>Be the first to put something on.</p><Link className="btn" to="/signup">Host an event</Link></>}
+          </div>
+        )}
       </div>
-    </>
+
+      {sheet ? <FilterSheet f={f} cfg={cfg} presets={presets} onClose={() => setSheet(false)} onApply={next => { store.set('swipe_city', next.city || ''); set(next); setSheet(false); }} onClear={() => { clear(); setSheet(false); }} /> : null}
+    </div>
+  );
+}
+
+function FilterSheet({ f, cfg, presets, onClose, onApply, onClear }) {
+  const [d, setD] = useState({ city: f.city, category: f.category, free: f.free, from: f.from, to: f.to });
+  const on = k => d.from === presets[k][0] && d.to === presets[k][1];
+  const anyDate = !d.from && !d.to;
+  return (
+    <Sheet title="Filters" onClose={onClose} footer={<><button className="btn ghost" type="button" onClick={onClear}>Clear all</button><button className="btn" type="button" onClick={() => onApply(d)}>Show events</button></>}>
+      <div className="fgroup"><b>Where</b>
+        <div className="wrapchips">
+          <button type="button" className={`chip ${!d.city ? 'on' : ''}`} onClick={() => setD({ ...d, city: '' })}>Anywhere</button>
+          {cfg.cities.map(c => <button key={c} type="button" className={`chip ${d.city === c ? 'on' : ''}`} onClick={() => setD({ ...d, city: c })}>{c}</button>)}
+        </div>
+      </div>
+      <div className="fgroup"><b>When</b>
+        <div className="wrapchips">
+          <button type="button" className={`chip ${anyDate ? 'on' : ''}`} onClick={() => setD({ ...d, from: '', to: '' })}>Any date</button>
+          {DATE_CHIPS.map(([k, label]) => <button key={k} type="button" className={`chip ${on(k) ? 'on' : ''}`} onClick={() => setD({ ...d, from: presets[k][0], to: presets[k][1] })}>{label}</button>)}
+        </div>
+        <div className="two"><label>From<input type="date" value={d.from} onChange={e => setD({ ...d, from: e.target.value })} /></label><label>To<input type="date" value={d.to} min={d.from || undefined} onChange={e => setD({ ...d, to: e.target.value })} /></label></div>
+      </div>
+      <div className="fgroup"><b>Price</b>
+        <div className="wrapchips">
+          <button type="button" className={`chip ${!d.free ? 'on' : ''}`} onClick={() => setD({ ...d, free: '' })}>Any price</button>
+          <button type="button" className={`chip ${d.free ? 'on' : ''}`} onClick={() => setD({ ...d, free: '1' })}>Free only</button>
+        </div>
+      </div>
+      <div className="fgroup"><b>Type of event</b>
+        <div className="wrapchips">
+          <button type="button" className={`chip ${!d.category ? 'on' : ''}`} onClick={() => setD({ ...d, category: '' })}>All</button>
+          {cfg.categories.map(c => <button key={c.id} type="button" className={`chip ${d.category === c.id ? 'on' : ''}`} onClick={() => setD({ ...d, category: c.id })}>{c.label}</button>)}
+        </div>
+      </div>
+    </Sheet>
   );
 }

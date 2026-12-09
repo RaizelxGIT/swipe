@@ -1,15 +1,20 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api.js';
 import { useAsync } from '../../hooks.js';
-import { Link } from '../../router.jsx';
+import { Link, useNavigate } from '../../router.jsx';
 import { useSession } from '../../session.jsx';
 import { useToast } from '../../toast.jsx';
 import { fmtDate, money } from '../../lib/format.js';
 import { prepImage } from '../../lib/image.js';
 import { ErrorNote, Loading } from '../../components/ui.jsx';
+import SelfieCheck from '../../components/SelfieCheck.jsx';
+import Icon from '../../components/Icons.jsx';
+import { showInstall, useInstall } from '../../install.js';
 
 export default function Account() {
-  const { setMe } = useSession();
+  const { me, setMe, logout } = useSession();
+  const navigate = useNavigate();
+  const { canInstall } = useInstall();
   const toast = useToast();
   const { data: d, error, loading, reload } = useAsync(() => api('/api/host/account'), []);
   useEffect(() => {
@@ -22,7 +27,17 @@ export default function Account() {
   const t = d.tier, next = d.progress ? d.tiers[d.progress.tier - 1] : null;
   return (
     <>
-      <Link className="back" to="/host">‹ Dashboard</Link>
+      {me ? (
+        <div className="me">
+          <span className="av" aria-hidden="true">{(me.name || me.email || '?').trim()[0].toUpperCase()}</span>
+          <div className="mi"><b>{me.name}</b><span>{me.email}</span></div>
+          <div className="actions" style={{ justifyContent: 'flex-end' }}>
+            {canInstall ? <button className="btn ghost small" type="button" onClick={() => showInstall(true)}>Install app</button> : null}
+            <button className="btn ghost small" type="button" id="logout2" onClick={async () => { await logout(); navigate('/'); toast('Logged out'); }}>Log out</button>
+          </div>
+        </div>
+      ) : null}
+      <Link className="back" to="/host"><Icon name="back" />Dashboard</Link>
       <div className="page-head"><div><h1 style={{ fontSize: '2rem' }}>Account & tier</h1><p>Your tier sets how much you can sell and when you get paid.</p></div><Link className="btn ghost" to="/host/money">Payouts</Link></div>
       <div className="stack" style={{ maxWidth: 860 }}>
         <div className="panel">
@@ -58,6 +73,8 @@ function Kyc({ d, onDone }) {
   const toast = useToast();
   const [f, setF] = useState({ legalName: '', dob: '', phone: '', idType: 'nin', idNumber: '', addressLine: '', city: '', state: '' });
   const [file, setFile] = useState(null);
+  const [selfie, setSelfie] = useState(null); // { selfie, liveness, issuedAt } once the selfie check has passed
+  const [camera, setCamera] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const set = k => e => setF({ ...f, [k]: e.target.value });
@@ -68,15 +85,21 @@ function Kyc({ d, onDone }) {
     ev.preventDefault(); setErr(''); setBusy(true);
     try {
       if (!file) throw new Error('Add a photo of your ID');
+      if (!selfie) throw new Error('Do the selfie check first');
+      if (Date.now() - selfie.issuedAt > 13 * 60000) { setSelfie(null); throw new Error('Your selfie check expired. Please do it again.'); }
       const idImage = await prepImage(file);
-      await api('/api/host/kyc', { method: 'POST', body: { ...f, idImage } });
+      await api('/api/host/kyc', { method: 'POST', body: { ...f, idImage, selfie: selfie.selfie, liveness: selfie.liveness } });
       toast('Submitted. We’ll review it shortly.'); onDone();
-    } catch (e) { setErr(e.message); setBusy(false); }
+    } catch (e) {
+      // a selfie check can only be used once: if the server refused it, the person has to do it again
+      if (/selfie check/i.test(e.message)) setSelfie(null);
+      setErr(e.message); setBusy(false);
+    }
   }
   return (
     <>
       {d.kyc && d.kyc.status === 'rejected' ? <div className="banner bad">Your last submission wasn’t approved: {d.kyc.rejectionReason || 'please check your details'}. You can submit again below.</div> : null}
-      <p className="note">Tier 2 needs a government ID. We use it only to confirm who you are, store the number encrypted, and never show it to anyone but our review team.</p>
+      <p className="note">Tier 2 needs a government ID and a quick selfie check. We use them only to confirm who you are, store the ID number encrypted, and never show anything to anyone but our review team.</p>
       <form id="kf" className="stack" noValidate onSubmit={submit}>
         <label>Full legal name <small>exactly as on your ID</small><input name="legalName" required maxLength={100} autoComplete="name" value={f.legalName} onChange={set('legalName')} /></label>
         <div className="two"><label>Date of birth<input name="dob" type="date" required autoComplete="bday" value={f.dob} onChange={set('dob')} /></label><label>Phone number<input name="phone" type="tel" required maxLength={20} placeholder="+234…" autoComplete="tel" value={f.phone} onChange={set('phone')} /></label></div>
@@ -84,9 +107,19 @@ function Kyc({ d, onDone }) {
         <label>Home address<input name="addressLine" required maxLength={160} autoComplete="street-address" value={f.addressLine} onChange={set('addressLine')} /></label>
         <div className="two"><label>City<input name="city" required maxLength={60} value={f.city} onChange={set('city')} /></label><label>State<input name="state" required maxLength={60} value={f.state} onChange={set('state')} /></label></div>
         <label>Photo of your ID<small>A clear picture of the front. JPG, PNG or WebP.</small><input name="idImage" type="file" accept="image/jpeg,image/png,image/webp" required onChange={e => setFile(e.target.files[0] || null)} /></label>
+        <div className="fgroup"><b style={{ fontSize: '.92rem' }}>Selfie check</b>
+          <div className={`selfiebox ${selfie ? 'done' : ''}`}>
+            <div className="sp">{selfie ? <img src={selfie.selfie} alt="Your selfie" /> : <Icon name="camera" />}</div>
+            <div className="st">
+              {selfie ? <><div><b>Verified as live</b><span className="n">Your selfie and the three moves were captured.</span></div><button className="btn ghost small" type="button" onClick={() => setCamera(true)}>Retake</button></>
+                : <><div><b>Take a quick selfie</b><span className="n">We’ll ask you to turn your head, blink or open your mouth so we know it’s really you.</span></div><button className="btn small" type="button" id="selfiego" onClick={() => setCamera(true)}>Open camera</button></>}
+            </div>
+          </div>
+        </div>
         <p className="err" id="kerr" role="alert">{err}</p>
         <div><button className="btn" type="submit" disabled={busy}>{busy ? 'Uploading…' : 'Submit for review'}</button></div>
       </form>
+      {camera ? <SelfieCheck onClose={() => setCamera(false)} onDone={r => { setSelfie(r); setCamera(false); setErr(''); }} /> : null}
     </>
   );
 }

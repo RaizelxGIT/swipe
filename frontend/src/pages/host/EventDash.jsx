@@ -62,7 +62,7 @@ function OverviewTab({ d, live }) {
     <>
       <div className="statgrid" style={{ marginTop: 0 }}>
         <StatCard value={<>{t.ticketsSold}<small style={{ fontSize: '1rem', color: 'var(--mut)' }}> / {t.capacity}</small></>} label="Tickets sold" sub={t.refundedTickets ? `${t.refundedTickets} refunded` : `${pctOf(t.ticketsSold, t.capacity)}% of capacity`} />
-        <StatCard value={money(t.revenue)} label="Ticket sales" sub={t.refundedAmount ? `After ${money(t.refundedAmount)} refunded` : 'Before Paystack fees'} />
+        <StatCard value={money(t.revenue)} label="Ticket sales" sub={t.refundedAmount ? `After ${money(t.refundedAmount)} refunded` : 'Before processing fees'} />
         <StatCard value={String(t.checkedIn)} label="Checked in" sub={`${pctOf(t.checkedIn, t.ticketsSold)}% of tickets sold`} />
         <StatCard value={d.views.toLocaleString('en-NG')} label="Page views" sub={`${d.conversion}% bought`} />
       </div>
@@ -210,7 +210,7 @@ function CheckinTab({ event, total, initial }) {
       <div className="panel">
         <h2>Scan tickets</h2>
         <p className="note" id="count">{checked} of {total} checked in</p>
-        <video id="cam" ref={video} playsInline muted style={{ display: camOn ? 'block' : 'none' }} />
+        <video id="cam" className="scan" ref={video} playsInline muted style={{ display: camOn ? 'block' : 'none' }} />
         <button className="btn ghost" id="camBtn" type="button" onClick={toggleCamera}>{camOn ? 'Stop camera' : 'Start camera'}</button>
         <div id="res" className={`result ${result.cls}`} role="status">{result.msg}</div>
         <form id="manual" className="inline" onSubmit={e => { e.preventDefault(); check(manual); setManual(''); }}>
@@ -244,7 +244,7 @@ function CancelPanel({ event, onClose, onDone }) {
     <div ref={boxRef} className="panel warnpanel" role="alertdialog" aria-labelledby="chd" style={{ marginBottom: 24 }}>
       <h2 id="chd">Cancel “{event.title}”?</h2>
       <p>{p.tickets ? <>Everyone who bought a ticket is refunded <strong>in full</strong>, automatically: {p.paidTickets} paid ticket{p.paidTickets === 1 ? '' : 's'} ({money(p.refundTotal)}){p.freeTickets ? ` and ${p.freeTickets} free ticket${p.freeTickets === 1 ? '' : 's'} released` : ''}.</> : 'No tickets have been sold, so nothing needs refunding.'}</p>
-      {p.processingFee > 0 ? <div className="callout"><strong>You’ll pay about {money(fee)} in payment processing fees.</strong> Paystack keeps its commission on the original payments and doesn’t return it when a refund is made, so we cover buyers in full and take that cost from your balance. If your balance can’t cover it yet, it’s held against your next payouts.</div> : null}
+      {p.processingFee > 0 ? <div className="callout"><strong>You’ll pay about {money(fee)} in payment processing fees.</strong> The payment processing fee on the original payments isn’t recovered when a refund is made, so we refund buyers in full and take that cost from your balance. If your balance can’t cover it yet, it’s held against your next payouts.</div> : null}
       <label className="checkrow"><input type="checkbox" id="ack" checked={ack} onChange={e => setAck(e.target.checked)} /> <span>{p.processingFee > 0 ? `I understand I’ll pay a processing fee of about ${money(fee)}, and that this can’t be undone.` : 'I understand this can’t be undone.'}</span></label>
       <label>Message for your buyers <small>optional</small><input id="creason" maxLength={200} placeholder="e.g. The venue is no longer available" value={reason} onChange={e => setReason(e.target.value)} /></label>
       <p className="err" id="cerr" role="alert">{err}</p>

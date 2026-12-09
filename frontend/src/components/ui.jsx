@@ -1,11 +1,13 @@
 import { Link } from '../router.jsx';
 import { assetUrl } from '../api.js';
-import { fmtChartDay, fmtShort, money } from '../lib/format.js';
+import { dayParts, fmtChartDay, fmtWhen, money } from '../lib/format.js';
+import Icon from './Icons.jsx';
+import { Watermark } from './Logo.jsx';
 import { copyText } from '../lib/image.js';
 import { eventLink } from '../lib/format.js';
 import { useToast } from '../toast.jsx';
 
-export const Loading = () => <p className="empty">Loading…</p>;
+export const Loading = () => <p className="empty" role="status">Loading…</p>;
 export const ErrorNote = ({ error }) => <p className="empty">{error?.message || 'Something went wrong.'} <Link to="/">Back to events</Link></p>;
 export const Pill = ({ tone = '', children }) => <span className={`pill ${tone}`.trim()}>{children}</span>;
 export const StatCard = ({ value, label, sub }) => (
@@ -21,28 +23,34 @@ export function StatusPill({ event }) {
 
 export function EventCard({ e }) {
   const price = e.minPrice === null ? '' : e.minPrice === 0 ? 'Free' : 'From ' + money(e.minPrice);
+  const { day, month } = dayParts(e.startsAt);
   return (
-    <Link className="ev" to={`/event/${e.id}`}>
-      <div className="img">{e.imageUrl ? <img src={assetUrl(e.imageUrl)} alt="" loading="lazy" /> : <div className="ph">{e.categoryLabel}</div>}</div>
-      <div className="body">
-        <span className="pill">{e.categoryLabel}</span>
+    <Link className="evc" to={`/event/${e.id}`}>
+      <div className="im">
+        {e.imageUrl ? <img src={assetUrl(e.imageUrl)} alt="" loading="lazy" decoding="async" /> : <div className="ph"><Watermark /><span>{e.categoryLabel}</span></div>}
+        <span className="badge"><b>{day}</b><i>{month}</i></span>
+        {e.soldOut ? <span className="flag">Sold out</span> : price ? <span className="cost">{price}</span> : null}
+      </div>
+      <div className="tx">
+        <span className="when">{fmtWhen(e.startsAt)}</span>
         <h3>{e.title}</h3>
-        <div className="meta"><span>{fmtShort(e.startsAt)}</span><span>{e.venue}, {e.city}</span></div>
-        <div className="row"><span className="price">{price}</span>{e.soldOut ? <span className="pill bad">Sold out</span> : null}</div>
+        <span className="where"><Icon name="pin" />{e.venue} · {e.city}</span>
       </div>
     </Link>
   );
 }
 
-export function Cover({ imageUrl, label }) {
-  return <div className="cover">{imageUrl ? <img src={assetUrl(imageUrl)} alt="" /> : <div className="ph">{label}</div>}</div>;
+export function EventSkeleton() { return <div aria-hidden="true"><div className="sk img" /><div className="sk l1" /><div className="sk l2" /></div>; }
+
+export function Cover({ imageUrl, label, children }) {
+  return <div className="hero-ev">{imageUrl ? <img src={assetUrl(imageUrl)} alt="" /> : <div className="ph"><Watermark /><span>{label}</span></div>}{children}</div>;
 }
 
 // Opens the phone's share sheet when there is one, otherwise copies the link.
-export function ShareButton({ eventId, title, text, className = 'btn ghost small', children = 'Share' }) {
+export function ShareButton({ eventId, title, text, className = 'btn ghost small', children = 'Share', ...rest }) {
   const toast = useToast();
   return (
-    <button type="button" className={className} data-share={eventId} onClick={async () => {
+    <button type="button" className={className} data-share={eventId} {...rest} onClick={async () => {
       const url = eventLink(eventId);
       if (navigator.share) { try { await navigator.share({ title, text: text || title, url }); } catch { /* cancelled */ } return; }
       toast((await copyText(url)) ? 'Link copied' : url);

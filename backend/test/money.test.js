@@ -8,6 +8,14 @@ const PNG = 'data:image/png;base64,' + Buffer.concat([Buffer.from([0x89, 0x50, 0
 before(async () => { T = await setup({ adminEmails: ['boss@example.com'] }); });
 after(async () => { await T.close(); });
 
+// Fetches a fresh selfie challenge and builds valid evidence for it (the challenge is back-dated so the timing check passes at once).
+const liveness = async (c, o = {}) => {
+  const ch = await c.post('/api/host/kyc/challenge');
+  if (ch.status !== 200) return { _status: ch.status };
+  await T.srv.cols.kycChallenges.updateOne({ id: ch.body.challengeId }, { $set: { createdAt: new Date(Date.now() - 60000) } });
+  return { selfie: PNG, liveness: { challengeId: ch.body.challengeId, steps: ch.body.steps.map((id, i) => ({ id, ms: 2000 + i * 1500, frame: PNG })) }, ...o };
+};
+const kycPost = async (c, o = {}) => { const { liveOverride, ...rest } = o; const l = await liveness(c, liveOverride); const { _status, ...ev } = l; return c.post('/api/host/kyc', { ...kyc(rest), ...ev }); };
 const kyc = (o = {}) => ({ legalName: 'Kyc Organiser Obi', dob: '1990-04-01', phone: '+2348012345678', idType: 'passport', idNumber: 'a1234567', addressLine: '5 Marina Road', city: 'Lagos', state: 'Lagos', idImage: PNG, ...o });
 
 test('Starter limits: 50 tickets, ₦4,000, 24h refund cutoff, 3 live events', async () => {
@@ -141,12 +149,12 @@ test('KYC: submit, privacy, admin review, tier 2 unlocks higher limits', async (
   assert.equal(acct.tier.id, 1); assert.equal(acct.kyc, null); assert.equal(acct.progress.tier, 2); assert.equal(acct.tiers.length, 5);
   assert.equal((await org.get('/api/admin/kyc')).status, 404, 'admin area is invisible to organisers');
   assert.equal((await new T.Client().get('/api/admin/kyc')).status, 404);
-  assert.equal((await org.post('/api/host/kyc', kyc({ dob: '2015-01-01' }))).status, 400);
-  assert.equal((await org.post('/api/host/kyc', kyc({ idImage: undefined }))).status, 400);
-  assert.equal((await org.post('/api/host/kyc', kyc({ idImage: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }))).status, 400);
-  assert.equal((await org.post('/api/host/kyc', kyc({ phone: 'abc' }))).status, 400);
-  assert.equal((await org.post('/api/host/kyc', kyc())).status, 201);
-  assert.equal((await org.post('/api/host/kyc', kyc())).status, 409);
+  assert.equal((await kycPost(org, { dob: '2015-01-01' })).status, 400);
+  assert.equal((await kycPost(org, { idImage: undefined })).status, 400);
+  assert.equal((await kycPost(org, { idImage: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' })).status, 400);
+  assert.equal((await kycPost(org, { phone: 'abc' })).status, 400);
+  assert.equal((await kycPost(org)).status, 201);
+  assert.equal((await kycPost(org)).status, 409);
   const a2 = (await org.get('/api/host/account')).body;
   assert.equal(a2.kyc.status, 'pending'); assert.ok(!JSON.stringify(a2).includes('A1234567'), 'ID numbers are never sent back to the organiser');
   const stored = await T.srv.cols.kyc.findOne({ userId: org.id });
@@ -166,12 +174,12 @@ test('KYC: submit, privacy, admin review, tier 2 unlocks higher limits', async (
   const a3 = (await org.get('/api/host/account')).body; assert.equal(a3.tier.id, 2); assert.equal(a3.kyc.status, 'approved');
   assert.equal((await org.post('/api/host/events', T.eventBody({ tiers: [tooBig], refund: { enabled: true, cutoffHours: 12 } }))).status, 201, 'Verified organisers get higher limits');
   const o2 = await T.signup('Kyc Two');
-  await o2.post('/api/host/kyc', kyc({ legalName: 'Second Person Name' }));
+  await kycPost(o2, { legalName: 'Second Person Name' });
   assert.equal((await admin.post(`/api/admin/kyc/${o2.id}/decision`, { decision: 'reject' })).status, 400);
   assert.equal((await admin.post(`/api/admin/kyc/${o2.id}/decision`, { decision: 'reject', reason: 'ID photo is blurry' })).status, 200);
   const r = (await o2.get('/api/host/account')).body; assert.equal(r.kyc.status, 'rejected'); assert.equal(r.kyc.rejectionReason, 'ID photo is blurry'); assert.equal(r.tier.id, 1);
-  assert.equal((await o2.post('/api/host/kyc', kyc({ legalName: 'Second Person Name' }))).status, 201);
-  await admin.post('/api/host/kyc', kyc({ legalName: 'Boss Admin Person' }));
+  assert.equal((await kycPost(o2, { legalName: 'Second Person Name' })).status, 201);
+  await kycPost(admin, { legalName: 'Boss Admin Person' });
   assert.equal((await admin.post(`/api/admin/kyc/${admin.id}/decision`, { decision: 'approve' })).status, 403);
   assert.ok((await T.srv.cols.audit.countDocuments({})) >= 4, 'admin actions are logged');
 });

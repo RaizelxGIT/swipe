@@ -3,6 +3,7 @@ const { loadEnv } = require('./lib/env');
 const { connect } = require('./lib/db');
 const { buildApp } = require('./lib/app');
 const { createPaystack } = require('./lib/paystack');
+const { createInterswitch } = require('./lib/interswitch');
 const { createGoogle } = require('./lib/google');
 
 function buildConfig(env) {
@@ -18,7 +19,15 @@ function buildConfig(env) {
     appUrl: (env.APP_URL || '').replace(/\/+$/, ''),
     trustProxy: Math.max(0, parseInt(env.TRUST_PROXY, 10) || 0),
     googleClientId: env.GOOGLE_CLIENT_ID || '',
+    apiUrl: (env.API_URL || '').replace(/\/+$/, ''),
     paystackSecret: env.PAYSTACK_SECRET_KEY || '',
+    interswitch: {
+      merchantCode: env.INTERSWITCH_MERCHANT_CODE || '', payItemId: env.INTERSWITCH_PAY_ITEM_ID || '',
+      mode: String(env.INTERSWITCH_MODE || 'TEST').toUpperCase() === 'LIVE' ? 'LIVE' : 'TEST',
+      clientId: env.INTERSWITCH_CLIENT_ID || '', clientSecret: env.INTERSWITCH_CLIENT_SECRET || '', webhookSecret: env.INTERSWITCH_WEBHOOK_SECRET || '',
+      urls: { checkout: env.INTERSWITCH_CHECKOUT_URL, requery: env.INTERSWITCH_REQUERY_URL, token: env.INTERSWITCH_TOKEN_URL, refund: env.INTERSWITCH_REFUND_URL },
+      fee: { percent: Number(env.INTERSWITCH_FEE_PERCENT) || undefined, flat: env.INTERSWITCH_FEE_FLAT_NGN ? Number(env.INTERSWITCH_FEE_FLAT_NGN) : undefined, cap: Number(env.INTERSWITCH_FEE_CAP_NGN) || undefined }
+    },
     cookieSameSite: String(env.COOKIE_SAMESITE || 'lax').toLowerCase(),
     frontendDist: env.FRONTEND_DIST ? require('path').resolve(__dirname, env.FRONTEND_DIST) : '', // relative paths are relative to this folder
     corsOrigins: [],
@@ -50,11 +59,21 @@ async function start(overrides = {}) {
   }
   const conn = overrides.db || await connect({ uri: config.mongoUri, dbName: config.dbName, memory: config.memory });
   const paystack = overrides.paystack || createPaystack({ secret: config.paystackSecret });
+  const interswitch = overrides.interswitch || createInterswitch(config.interswitch);
   const google = overrides.google || createGoogle({ clientId: config.googleClientId });
-  if (!paystack.enabled) console.warn('Note: PAYSTACK_SECRET_KEY is not set. Free tickets work; paid checkout is disabled.');
+  if (!paystack.enabled && !interswitch.enabled) console.warn('Note: no payment gateway is set up (PAYSTACK_SECRET_KEY, or INTERSWITCH_MERCHANT_CODE + INTERSWITCH_PAY_ITEM_ID). Free tickets work; paid checkout is disabled.');
+  else {
+    if (!paystack.enabled) console.warn('Note: PAYSTACK_SECRET_KEY is not set, so Paystack is hidden at checkout. Bank-account name checks for payouts also need it.');
+    if (!interswitch.enabled) console.warn('Note: INTERSWITCH_MERCHANT_CODE / INTERSWITCH_PAY_ITEM_ID are not set, so Interswitch is hidden at checkout.');
+    else {
+      if (interswitch.mode === 'TEST' && config.isProd) console.warn('WARNING: Interswitch is in TEST mode while NODE_ENV=production. Set INTERSWITCH_MODE=LIVE with your live merchant code.');
+      if (!config.interswitch.webhookSecret) console.warn('Note: INTERSWITCH_WEBHOOK_SECRET is not set. Buyers who close the tab right after paying will only get tickets when they come back to the site.');
+      if (!interswitch.canRefund) console.warn('Note: Interswitch refunds are recorded for an admin to send from Quickteller Business (set INTERSWITCH_CLIENT_ID/SECRET and INTERSWITCH_REFUND_URL to automate).');
+    }
+  }
   if (!google.enabled) console.warn('Note: GOOGLE_CLIENT_ID is not set. Google sign-in is hidden.');
 
-  const built = buildApp({ config, cols: conn.cols, paystack, google });
+  const built = buildApp({ config, cols: conn.cols, paystack, interswitch, google });
   const server = http.createServer(built.handler);
   server.headersTimeout = 15000; server.requestTimeout = 30000; server.keepAliveTimeout = 5000; server.maxHeadersCount = 60;
   await new Promise(res => server.listen(config.port, res));

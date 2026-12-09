@@ -76,15 +76,15 @@ function clientIp(req, trustProxy) {
 const CSP = [
   "default-src 'self'",
   "script-src 'self' https://accounts.google.com/gsi/client https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style",
-  "font-src https://fonts.gstatic.com",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
+  "font-src 'self'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "connect-src 'self' https://accounts.google.com/gsi/",
   "frame-src https://accounts.google.com/gsi/",
   "object-src 'none'",
   "base-uri 'self'",
-  "form-action 'self'",
+  "form-action 'self' https://newwebpay.interswitchng.com https://newwebpay-sandbox.interswitchng.com",
   "frame-ancestors 'none'"
 ].join('; ');
 

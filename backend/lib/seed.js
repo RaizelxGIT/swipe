@@ -59,7 +59,10 @@ async function seed(cols, { vault } = {}) {
     await cols.kyc.insertOne({ userId: org.id, status: 'approved', legalName: 'Demo Organiser', dob: '1990-05-12', phone: '+2348012345678', address: { line: '12 Allen Avenue', city: 'Ikeja', state: 'Lagos' }, idType: 'nin', idNumberEnc: vault.encrypt('12345678901'), idLast4: '8901', fileId: f1, nameMatch: true, submittedAt: new Date(now - 30 * day), reviewedAt: new Date(now - 29 * day), reviewedBy: admin.id, rejectionReason: null });
     await cols.kycFiles.insertOne({ id: f2, userId: starter.id, mime: 'image/png', data: TINY_PNG, createdAt: new Date() });
     await cols.payoutAccounts.insertOne({ userId: starter.id, bankCode: '044', bankName: 'Access Bank', accountNumberEnc: vault.encrypt('0987654321'), last4: '4321', accountName: 'STARTER ORGANISER', createdAt: new Date(), updatedAt: new Date(), lockedUntil: null });
-    await cols.kyc.insertOne({ userId: starter.id, status: 'pending', legalName: 'Starter Organiser', dob: '1996-02-20', phone: '+2348098765432', address: { line: '4 Bodija Road', city: 'Ibadan', state: 'Oyo' }, idType: 'drivers_license', idNumberEnc: vault.encrypt('ABC1234567'), idLast4: '4567', fileId: f2, nameMatch: true, submittedAt: new Date(now - 2 * day), reviewedAt: null, reviewedBy: null, rejectionReason: null });
+    const sf = 'kycfile' + rid(4), lf = [0, 1, 2].map(() => 'kycfile' + rid(4));
+    for (const id of [sf, ...lf]) await cols.kycFiles.insertOne({ id, userId: starter.id, mime: 'image/png', data: TINY_PNG, createdAt: new Date() });
+    const liveness = { challengeId: rid(6), issuedAt: new Date(now - 2 * day), steps: [['turn_left', 3100], ['open_mouth', 6400], ['blink', 9200]].map(([id, ms], i) => ({ id, ms, fileId: lf[i] })) };
+    await cols.kyc.insertOne({ userId: starter.id, selfieFileId: sf, liveness, status: 'pending', legalName: 'Starter Organiser', dob: '1996-02-20', phone: '+2348098765432', address: { line: '4 Bodija Road', city: 'Ibadan', state: 'Oyo' }, idType: 'drivers_license', idNumberEnc: vault.encrypt('ABC1234567'), idLast4: '4567', fileId: f2, nameMatch: true, submittedAt: new Date(now - 2 * day), reviewedAt: null, reviewedBy: null, rejectionReason: null });
   }
   return DEMO;
 }
