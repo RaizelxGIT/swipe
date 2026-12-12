@@ -2,6 +2,7 @@
 const { HttpError } = require('./errors');
 const { rid, randomToken, sha256 } = require('./security');
 const { CATEGORY_LABEL } = require('./constants');
+const { estimatePassedFeeKobo } = require('./fees');
 
 const P = { projection: { _id: 0 } };
 const SESSION_MS = 14 * 86400000;
@@ -10,9 +11,10 @@ const REF_RE = /^SW-[a-f0-9]{24}$/;
 const CODE_RE = /^SWP-[A-F0-9]{16}$/;
 const normCode = v => String(typeof v === 'string' ? v : '').trim().toUpperCase().replace(/\s+/g, '');
 
-function createCore({ cols, gateways, config }) {
+function createCore({ cols, gateways, config, notify }) {
+  const note = (name, ...args) => { if (notify && notify[name]) notify[name](...args); }; // email is fire-and-forget
   /* ----- users & sessions ----- */
-  const publicUser = u => ({ id: u.id, name: u.name, email: u.email, tier: u.tier || 1, role: u.role || 'user' });
+  const publicUser = u => ({ id: u.id, name: u.name, email: u.email, tier: u.tier || 1, role: u.role || 'user', emailVerified: !!u.emailVerified });
   async function createSession(userId) {
     const token = randomToken(32), now = new Date();
     await cols.sessions.insertOne({ tokenHash: sha256(token), userId, createdAt: now, expiresAt: new Date(now.getTime() + SESSION_MS) });
@@ -88,12 +90,13 @@ function createCore({ cols, gateways, config }) {
       let refunded = false;
       if (prev.amountKobo > 0) {
         try {
-          const r = await gateways.forOrder(prev).refund({ order: prev, amountKobo: prev.amountKobo, reference: 'RF-' + ref, customerNote: 'Event cancelled', merchantNote: 'Payment arrived after the event was cancelled' });
+          const r = await gateways.forOrder(prev).refund({ order: prev, amountKobo: prev.amountKobo + (prev.customerFeeKobo || 0), reference: 'RF-' + ref, customerNote: 'Event cancelled', merchantNote: 'Payment arrived after the event was cancelled' });
           refunded = r.status !== 'manual' && r.status !== 'failed'; // "manual" stays in the admin's refund queue
         }
         catch (e) { console.error('Auto-refund failed for', ref, e.message); }
       }
       await cols.orders.updateOne({ ref }, { $set: { status: refunded ? 'refunded' : 'refund_needed' } });
+      note('paymentNeedsRefund', prev);
       throw new HttpError(409, 'This event was cancelled. Your payment is being refunded.');
     }
     let reReserved = false;
@@ -101,30 +104,36 @@ function createCore({ cols, gateways, config }) {
       const tier = await cols.tiers.findOne({ id: prev.tierId }, P);
       if (!tier || !(await reserve(tier, prev.quantity))) {
         await cols.orders.updateOne({ ref }, { $set: { status: 'refund_needed' } });
+        note('paymentNeedsRefund', prev);
         throw new HttpError(409, 'These tickets sold out before your payment was confirmed. The organiser will refund you.');
       }
       reReserved = true;
     }
     const now = new Date();
     const tickets = Array.from({ length: prev.quantity }, () => ({
-      code: 'SWP-' + rid(8).toUpperCase(), eventId: prev.eventId, tierId: prev.tierId, hostId: prev.hostId, orderRef: ref,
+      code: 'SWP-' + rid(8).toUpperCase(), eventId: prev.eventId, tierId: prev.tierId, hostId: prev.hostId, orderRef: ref, buyerId: prev.buyerId || null,
       name: prev.name, email: prev.email, createdAt: now, usedAt: null, refundState: null
     }));
     try {
       await cols.tickets.insertMany(tickets.map(t => ({ ...t })));
       await cols.orders.updateOne({ ref }, { $set: { status: 'paid', paidAt: now } });
-      if (prev.amountKobo > 0) await ledgerAdd({ key: `sale:${ref}`, hostId: prev.hostId, eventId: prev.eventId, orderRef: ref, type: 'sale', amountKobo: prev.amountKobo - (prev.feeKobo || 0), feeKobo: prev.feeKobo || 0 });
+      if (prev.amountKobo > 0) {
+        // With Paystack's "Pass fees to customers" on, the customer paid the fee on top, so the organiser keeps the full ticket price.
+        const organizerFee = Math.max(0, (prev.feeKobo || 0) - (prev.customerFeeKobo || 0));
+        await ledgerAdd({ key: `sale:${ref}`, hostId: prev.hostId, eventId: prev.eventId, orderRef: ref, type: 'sale', amountKobo: prev.amountKobo - organizerFee, feeKobo: prev.feeKobo || 0, customerFeeKobo: prev.customerFeeKobo || 0 });
+      }
     } catch (e) {
       await cols.tickets.deleteMany({ orderRef: ref }).catch(() => {});
       if (reReserved) await cols.tiers.updateOne({ id: prev.tierId }, { $inc: { sold: -prev.quantity } }).catch(() => {});
       await cols.orders.updateOne({ ref }, { $set: { status: prev.status } }).catch(() => {});
       throw e;
     }
+    note('ticketsIssued', { ...prev, status: 'paid' }, tickets);
     return tickets;
   }
 
   // gateway: the payment gateway the buyer picked (null is fine for free tickets). urls: { web, api } return addresses.
-  async function createOrder({ event, tier, quantity, name, email, gateway, urls }) {
+  async function createOrder({ event, tier, quantity, name, email, gateway, urls, buyerId }) {
     const now = new Date();
     if (event.status !== 'published') throw new HttpError(404, 'Event not found');
     if (event.endsAt < now) throw new HttpError(410, 'This event has ended');
@@ -137,7 +146,7 @@ function createCore({ cols, gateways, config }) {
     }
     const ref = 'SW-' + rid(12);
     const amountKobo = tier.price * quantity * 100;
-    const order = { ref, eventId: event.id, tierId: tier.id, hostId: event.hostId, quantity, unitPrice: tier.price, amountKobo, name, email, gateway: amountKobo > 0 ? gateway.id : null, status: 'pending', holdUntil: new Date(now.getTime() + HOLD_MS), createdAt: now };
+    const order = { ref, eventId: event.id, tierId: tier.id, hostId: event.hostId, buyerId: buyerId || null, quantity, unitPrice: tier.price, amountKobo, name, email, gateway: amountKobo > 0 ? gateway.id : null, status: 'pending', holdUntil: new Date(now.getTime() + HOLD_MS), createdAt: now };
     try { await cols.orders.insertOne({ ...order }); }
     catch (e) { await cols.tiers.updateOne({ id: tier.id }, { $inc: { sold: -quantity } }); throw e; }
     if (amountKobo === 0) return { tickets: await fulfillOrder(ref) };
@@ -149,20 +158,33 @@ function createCore({ cols, gateways, config }) {
   }
 
   // Called with the data the gateway confirmed (Paystack verify API / signed webhook, or an Interswitch requery).
-  async function confirmPaid(ref, { amount, currency, fees, gatewayPaymentId }) {
+  //   amount           what the customer was actually charged
+  //   requestedAmount  Paystack only: the amount we asked for. With "Pass fees to customers" on in the Paystack dashboard,
+  //                    Paystack charges price + its fee, so amount > requestedAmount and the difference is the customer's fee.
+  async function confirmPaid(ref, { amount, currency, fees, requestedAmount, gatewayPaymentId }) {
     const order = await cols.orders.findOne({ ref }, P);
     if (!order) throw new HttpError(404, 'Order not found');
-    if (amount !== order.amountKobo || currency !== 'NGN') {
-      console.error(`Payment mismatch for ${ref}: paid ${amount} ${currency}, expected ${order.amountKobo} NGN`);
+    const requested = Number.isInteger(requestedAmount) && requestedAmount > 0 ? requestedAmount : null;
+    const fine = currency === 'NGN' && Number.isInteger(amount) && (requested === null ? amount === order.amountKobo : requested === order.amountKobo && amount >= requested);
+    if (!fine) {
+      console.error(`Payment mismatch for ${ref}: paid ${amount} ${currency} (asked for ${requested ?? amount}), expected ${order.amountKobo} NGN`);
       await cols.orders.updateOne({ ref, status: { $in: ['pending', 'expired'] } }, { $set: { flag: 'amount_mismatch' } });
       throw new HttpError(402, 'The amount paid does not match this order. Contact the organiser.');
     }
+    const customerFeeKobo = requested === null ? 0 : amount - requested;
     // Paystack reports the processing fee it kept. Interswitch doesn't, so each gateway falls back to its own estimate.
-    const feeKobo = Number.isInteger(fees) && fees >= 0 ? fees : gateways.forOrder(order).estimateFeeKobo(order.amountKobo);
-    await cols.orders.updateOne({ ref }, { $set: { feeKobo, ...(gatewayPaymentId ? { gatewayPaymentId: String(gatewayPaymentId) } : {}) } });
+    const feeKobo = Number.isInteger(fees) && fees >= 0 ? Math.max(fees, customerFeeKobo) : customerFeeKobo > 0 ? customerFeeKobo : gateways.forOrder(order).estimateFeeKobo(order.amountKobo);
+    await cols.orders.updateOne({ ref }, { $set: { feeKobo, customerFeeKobo, paidKobo: amount, ...(gatewayPaymentId ? { gatewayPaymentId: String(gatewayPaymentId) } : {}) } });
     return fulfillOrder(ref);
   }
 
-  return { P, REF_RE, CODE_RE, normCode, publicUser, ledgerAdd, createSession, userFromToken, destroySession, tierView, eventCard, recomputeMinPrice, reserve, releaseOrder, sweepHolds, ticketsFor, fulfillOrder, createOrder, confirmPaid };
+  // What the checkout will cost, for the buyer to see before they pay. Only Paystack with fee passing switched on adds a fee.
+  function quote({ tier, quantity, gateway }) {
+    const subtotalKobo = tier.price * quantity * 100;
+    const feeKobo = gateway && gateway.id === 'paystack' && config.paystackPassFees && subtotalKobo > 0 ? estimatePassedFeeKobo(subtotalKobo) : 0;
+    return { subtotal: subtotalKobo / 100, fee: feeKobo / 100, total: (subtotalKobo + feeKobo) / 100, feePassed: feeKobo > 0 };
+  }
+
+  return { P, REF_RE, CODE_RE, normCode, quote, publicUser, ledgerAdd, createSession, userFromToken, destroySession, tierView, eventCard, recomputeMinPrice, reserve, releaseOrder, sweepHolds, ticketsFor, fulfillOrder, createOrder, confirmPaid };
 }
 module.exports = { createCore, P, REF_RE, CODE_RE, normCode };

@@ -19,7 +19,11 @@ export default function Auth() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const gbtn = useRef(null);
-  const done = user => { setMe(user); toast(signup ? 'Welcome to Swipe' : 'Logged in'); navigate(next, { replace: true }); };
+  // New email sign-ups get a code by email; the confirm page comes first, and can be skipped. Google accounts are already verified.
+  const done = user => {
+    setMe(user); toast(signup ? 'Welcome to Swipe' : 'Logged in');
+    navigate(user.emailVerified ? next : signup ? `/verify?sent=1&next=${encodeURIComponent(next)}` : next, { replace: true });
+  };
 
   useEffect(() => {
     if (!cfg.googleClientId) return undefined;
@@ -52,6 +56,7 @@ export default function Auth() {
         <label>Password{signup ? <> <small>at least 10 characters</small></> : null}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} required maxLength={128} value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></label>
         <p className="err" id="err" role="alert">{err}</p>
         <button className="btn block big" type="submit" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}</button>
+        {signup ? null : <p className="note" style={{ textAlign: 'center' }}><Link to="/forgot">Forgot your password?</Link></p>}
       </form>
       <p className="note" style={{ textAlign: 'center' }}>{signup ? <>Already have an account? <Link to={other}>Log in</Link></> : <>New here? <Link to={other}>Create an organiser account</Link></>}</p>
     </div>

@@ -4,7 +4,8 @@ import { useAsync } from '../hooks.js';
 import { Link, useParams, useSearchParams } from '../router.jsx';
 import { useToast } from '../toast.jsx';
 import { dayParts, eventLink, fmtDate, fmtWhen, icsFor, mapsLink, money } from '../lib/format.js';
-import { savedCodes } from '../lib/storage.js';
+import { saveCodes, savedCodes } from '../lib/storage.js';
+import { useSession } from '../session.jsx';
 import { scheduleInstallPrompt } from '../install.js';
 import { CopyButton, ErrorNote, Loading, ShareButton } from '../components/ui.jsx';
 import Icon from '../components/Icons.jsx';
@@ -13,17 +14,29 @@ import Logo from '../components/Logo.jsx';
 const ticketState = (t, e) => (t.status === 'refunded' ? ['Refunded', 'warn'] : e && e.status === 'cancelled' ? ['Cancelled', 'bad'] : t.status === 'used' ? ['Used', 'warn'] : ['Valid', 'ok']);
 
 export function MyTickets() {
+  const { me } = useSession();
   const codes = savedCodes();
-  const { data, error, loading } = useAsync(() => (codes.length ? api('/api/tickets?codes=' + encodeURIComponent(codes.join(','))) : Promise.resolve([])), []);
+  // Logged in: the account's own tickets (any device) plus the ones saved on this device. Logged out: this device only.
+  const { data, error, loading } = useAsync(async () => {
+    const local = codes.length ? await api('/api/tickets?codes=' + encodeURIComponent(codes.join(','))) : [];
+    if (!me) return { list: local, unverified: false };
+    const mine = await api('/api/tickets/mine').catch(() => ({ tickets: [], emailVerified: me.emailVerified }));
+    const seen = new Set(), list = [];
+    for (const x of [...mine.tickets, ...local]) if (!seen.has(x.ticket.code)) { seen.add(x.ticket.code); list.push(x); }
+    saveCodes(mine.tickets.map(x => x.ticket.code)); // keep them on this device too, so they open without signal
+    if (codes.length) api('/api/tickets/claim', { method: 'POST', body: { codes } }).catch(() => {}); // link this device's tickets to the account
+    return { list, unverified: !mine.emailVerified };
+  }, [me && me.id]);
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorNote error={error} />;
   // upcoming first, then past/used ones
   const now = Date.now();
   const rank = ({ ticket: t, event: e }) => (t.status === 'valid' && e && new Date(e.endsAt) > now && e.status !== 'cancelled' ? 0 : 1);
-  const sorted = [...data].sort((a, b) => rank(a) - rank(b) || new Date(a.event?.startsAt || 0) - new Date(b.event?.startsAt || 0));
+  const sorted = [...data.list].sort((a, b) => rank(a) - rank(b) || new Date(a.event?.startsAt || 0) - new Date(b.event?.startsAt || 0));
   return (
     <>
       <div className="page-head"><h1>My tickets</h1></div>
+      {!me && sorted.length ? <p className="note" style={{ marginBottom: 12 }}>These are saved on this device only. <Link to="/login?next=/tickets">Log in</Link> to see them on your other devices too.</p> : null}
       {sorted.length ? (
         <div className="wallet">
           {sorted.map(({ ticket: t, event: e }) => {
@@ -43,7 +56,7 @@ export function MyTickets() {
           })}
         </div>
       ) : (
-        <div className="emptybox"><Logo variant="mark" height={54} className="mk" /><h2>No tickets yet</h2><p>Tickets you buy on this device show up here.</p><Link className="btn" to="/">Browse events</Link></div>
+        <div className="emptybox"><Logo variant="mark" height={54} className="mk" /><h2>No tickets yet</h2><p>{me ? 'Tickets you buy while logged in show up here on every device.' : 'Tickets you buy on this device show up here. Log in to see them on all your devices.'}</p><Link className="btn" to="/">Browse events</Link></div>
       )}
     </>
   );
@@ -133,7 +146,7 @@ function RefundBox({ ticket: t, event: e, rf, onDone }) {
     <details className="refundbox">
       <summary>{free ? 'Can’t make it? Cancel this ticket' : 'Can’t make it? Get a refund'}</summary>
       <div className="stack" style={{ marginTop: 12 }}>
-        <p className="note">{free ? 'This frees up your spot for someone else.' : <>You’ll get <strong>{money(rf.refundAmount)}</strong> back{rf.processingFee > 0 ? `. The payment processor keeps a non-refundable fee of ${money(rf.processingFee)}` : ''}. Refunds can take up to 10 business days to reach your bank.</>}</p>
+        <p className="note">{free ? 'This frees up your spot for someone else.' : <>You’ll get <strong>{money(rf.refundAmount)}</strong> back, the ticket price{rf.processingFee > 0 ? `. The ${money(rf.processingFee)} payment processing fee isn’t refundable` : ''}. Refunds can take up to 10 business days to reach your bank.</>}</p>
         <p className="note">Refunds close {fmtDate(rf.deadline)}.</p>
         <label>Confirm the email you used to buy<input id="rfemail" type="email" autoComplete="email" maxLength={254} placeholder="you@example.com" value={email} onChange={ev => setEmail(ev.target.value)} /></label>
         <p className="err" id="rferr" role="alert">{err}</p>

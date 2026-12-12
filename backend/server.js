@@ -5,6 +5,7 @@ const { buildApp } = require('./lib/app');
 const { createPaystack } = require('./lib/paystack');
 const { createInterswitch } = require('./lib/interswitch');
 const { createGoogle } = require('./lib/google');
+const { createMailer } = require('./lib/mailer');
 
 function buildConfig(env) {
   const isProd = env.NODE_ENV === 'production';
@@ -21,6 +22,12 @@ function buildConfig(env) {
     googleClientId: env.GOOGLE_CLIENT_ID || '',
     apiUrl: (env.API_URL || '').replace(/\/+$/, ''),
     paystackSecret: env.PAYSTACK_SECRET_KEY || '',
+    // Mirrors the switch in Paystack's dashboard (Settings > Preferences > Transaction fees > "Pass fees to customers").
+    // It only decides whether checkout PREVIEWS the fee; the amounts that count always come from Paystack.
+    paystackPassFees: ['1', 'true', 'yes', 'on'].includes(String(env.PAYSTACK_PASS_FEES || '').toLowerCase()),
+    resendKey: env.RESEND_API_KEY || '',
+    mailFrom: env.MAIL_FROM || '',
+    mailReplyTo: env.MAIL_REPLY_TO || '',
     interswitch: {
       merchantCode: env.INTERSWITCH_MERCHANT_CODE || '', payItemId: env.INTERSWITCH_PAY_ITEM_ID || '',
       mode: String(env.INTERSWITCH_MODE || 'TEST').toUpperCase() === 'LIVE' ? 'LIVE' : 'TEST',
@@ -61,6 +68,10 @@ async function start(overrides = {}) {
   const paystack = overrides.paystack || createPaystack({ secret: config.paystackSecret });
   const interswitch = overrides.interswitch || createInterswitch(config.interswitch);
   const google = overrides.google || createGoogle({ clientId: config.googleClientId });
+  const mailer = overrides.mailer || createMailer({ apiKey: config.resendKey, from: config.mailFrom, replyTo: config.mailReplyTo, isProd: config.isProd });
+  if (!mailer.enabled) console.warn('Note: RESEND_API_KEY and MAIL_FROM are not both set, so no email is sent (ticket emails, verification codes, password resets, alerts, announcements). ' + (config.isProd ? 'Set both in production.' : 'Codes are printed here instead.'));
+  else if (!/@/.test(config.mailFrom)) console.warn('Note: MAIL_FROM should look like  Swipe <tickets@your-verified-domain.com>');
+  if (paystack.enabled && !config.paystackPassFees) console.warn('Note: PAYSTACK_PASS_FEES is not set. If you switch on "Pass fees to customers" in the Paystack dashboard (Settings > Preferences), also set PAYSTACK_PASS_FEES=1 so checkout shows buyers the fee up front.');
   if (!paystack.enabled && !interswitch.enabled) console.warn('Note: no payment gateway is set up (PAYSTACK_SECRET_KEY, or INTERSWITCH_MERCHANT_CODE + INTERSWITCH_PAY_ITEM_ID). Free tickets work; paid checkout is disabled.');
   else {
     if (!paystack.enabled) console.warn('Note: PAYSTACK_SECRET_KEY is not set, so Paystack is hidden at checkout. Bank-account name checks for payouts also need it.');
@@ -73,7 +84,7 @@ async function start(overrides = {}) {
   }
   if (!google.enabled) console.warn('Note: GOOGLE_CLIENT_ID is not set. Google sign-in is hidden.');
 
-  const built = buildApp({ config, cols: conn.cols, paystack, interswitch, google });
+  const built = buildApp({ config, cols: conn.cols, paystack, interswitch, google, mailer });
   const server = http.createServer(built.handler);
   server.headersTimeout = 15000; server.requestTimeout = 30000; server.keepAliveTimeout = 5000; server.maxHeadersCount = 60;
   await new Promise(res => server.listen(config.port, res));
@@ -83,7 +94,7 @@ async function start(overrides = {}) {
   console.log(`Swipe API running at http://localhost:${port} (${conn.kind} database)${config.frontendDist ? ', serving the website from ' + config.frontendDist : ''}`);
   if (demo) console.log(`Demo logins (password for all: ${demo.password}):\n  organiser (Verified, tier 2): ${demo.organiser}\n  starter organiser (tier 1, KYC pending): ${demo.starter}\n  platform admin: ${demo.admin}`);
   const close = async () => { built.stop(); await new Promise(r => server.close(r)); await conn.close(); };
-  return { server, port, close, cols: conn.cols, core: built.core };
+  return { server, port, close, cols: conn.cols, core: built.core, mailer, app: built.app };
 }
 
 module.exports = { start, buildConfig };

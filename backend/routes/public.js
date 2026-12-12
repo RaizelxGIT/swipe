@@ -1,7 +1,7 @@
 const { HttpError } = require('../lib/errors');
 const { str, dayBound, escapeRegex, oneOf, idLike } = require('../lib/validate');
 const { CATEGORIES, CATEGORY_IDS, CATEGORY_LABEL, CITIES } = require('../lib/constants');
-const { TIERS, REFUND_CUTOFF_OPTIONS, publicTier } = require('../lib/tiers');
+const { TIERS, publicTier } = require('../lib/tiers');
 const { refundDeadline } = require('../lib/ledger');
 
 const PAGE = 12;
@@ -18,7 +18,9 @@ module.exports = function publicRoutes(app) {
     // Payment methods the buyer can choose from (only the ones configured on this server).
     gateways: app.gateways.enabled().map(g => ({ id: g.id, label: g.label })),
     categories: CATEGORIES, cities: CITIES,
-    tiers: Object.values(TIERS).map(publicTier), refundCutoffOptions: REFUND_CUTOFF_OPTIONS
+    tiers: Object.values(TIERS).map(publicTier),
+    // true when checkout adds Paystack's processing fee on top of the ticket price (see PAYSTACK_PASS_FEES)
+    paystackPassFees: !!config.paystackPassFees, emailEnabled: app.mailer.enabled || !config.isProd
   }));
 
   /* ----- discovery ----- */

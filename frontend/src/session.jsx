@@ -7,7 +7,7 @@ export const useSession = () => useContext(SessionCtx);
 // Holds who is signed in and the public config (categories, cities, tiers, Google client id).
 export function SessionProvider({ children }) {
   const [me, setMe] = useState(null);
-  const [cfg, setCfg] = useState({ categories: [], cities: [], tiers: [], refundCutoffOptions: [], googleClientId: null, paystackEnabled: false });
+  const [cfg, setCfg] = useState({ categories: [], cities: [], tiers: [], googleClientId: null, paystackEnabled: false });
   const [ready, setReady] = useState(false);
 
   useEffect(() => {

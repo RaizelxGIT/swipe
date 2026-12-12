@@ -37,7 +37,7 @@ module.exports = function accountRoutes(app) {
     let tierNo = u.tier || 1, promotedTo = null;
     if (!u.tierPinned) {
       const earned = earnedTier(m, approved);
-      if (earned > tierNo) { await cols.users.updateOne({ id: userId }, { $set: { tier: earned } }); tierNo = earned; promotedTo = earned; }
+      if (earned > tierNo) { await cols.users.updateOne({ id: userId }, { $set: { tier: earned } }); app.notify.tierChanged(userId, { from: tierNo, to: earned }); tierNo = earned; promotedTo = earned; }
     }
     return { u, kyc, events, m, approved, tierNo, promotedTo };
   }

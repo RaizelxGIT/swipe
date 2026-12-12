@@ -7,17 +7,25 @@ const { createCore } = require('./core');
 const { createRefunds } = require('./refunds');
 const { createVault } = require('./vault');
 const { createGateways } = require('./gateways');
+const { createMailer } = require('./mailer');
+const { createNotifier } = require('./notify');
+const { createOtp } = require('./otp');
+const { createBroadcasts } = require('./broadcast');
 
-function buildApp({ config, cols, paystack, interswitch, google }) {
+function buildApp({ config, cols, paystack, interswitch, google, mailer: injectedMailer }) {
   const router = new Router();
   const limiter = new RateLimiter();
   const gateways = createGateways({ paystack, interswitch });
-  const core = createCore({ cols, gateways, config });
-  const refunds = createRefunds({ cols, gateways, core });
+  const mailer = injectedMailer || createMailer({ apiKey: config.resendKey, from: config.mailFrom, replyTo: config.mailReplyTo, isProd: config.isProd });
+  const notify = createNotifier({ cols, mailer, config });
+  const core = createCore({ cols, gateways, config, notify });
+  const refunds = createRefunds({ cols, gateways, core, notify });
+  const otp = createOtp({ cols, secret: config.dataKey });
+  const broadcasts = createBroadcasts({ cols, mailer, config, secret: config.dataKey });
   const vault = createVault(config.dataKey);
   const isSecure = req => config.isProd || !!req.socket.encrypted || (config.trustProxy && req.headers['x-forwarded-proto'] === 'https');
   const app = {
-    config, cols, core, router, limiter, paystack, interswitch, gateways, google, refunds, vault,
+    config, cols, core, router, limiter, paystack, interswitch, gateways, google, refunds, vault, mailer, notify, otp, broadcasts,
     cookieName: secure => (secure ? '__Host-sid' : 'sid'),
     tokenFrom(req) { const c = parseCookies(req.headers.cookie); return c['__Host-sid'] || c.sid || null; },
     // Public address of the website (front end). Used for Paystack's return URL and share links.
@@ -40,7 +48,7 @@ function buildApp({ config, cols, paystack, interswitch, google }) {
     router, publicDir: config.frontendDist || null, corsOrigins: new Set(config.corsOrigins || []), sameSite: config.cookieSameSite === 'none' ? 'None' : 'Lax', trustProxy: config.trustProxy, isSecure, limiter, globalLimit: 600 * (config.limitScale || 1),
     resolveUser: ctx => core.userFromToken(app.tokenFrom(ctx.req))
   });
-  const sweeper = setInterval(() => { core.sweepHolds().catch(e => console.error('hold sweep failed', e.message)); refunds.sweep().catch(e => console.error('refund sweep failed', e.message)); }, 60000);
+  const sweeper = setInterval(() => { core.sweepHolds().catch(e => console.error('hold sweep failed', e.message)); refunds.sweep().catch(e => console.error('refund sweep failed', e.message)); broadcasts.markStale().catch(() => {}); }, 60000);
   sweeper.unref();
   return { handler, core, app, refunds, vault, stop: () => { clearInterval(sweeper); limiter.stop(); } };
 }

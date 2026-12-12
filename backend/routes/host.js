@@ -3,7 +3,8 @@ const { str, int, oneOf, when, idLike } = require('../lib/validate');
 const { CATEGORY_IDS, CATEGORY_LABEL } = require('../lib/constants');
 const { rid, csvCell } = require('../lib/security');
 const { parseImageDataUrl } = require('../lib/images');
-const { tierById, assertWithinTier, REFUND_CUTOFF_OPTIONS } = require('../lib/tiers');
+const { tierById, assertWithinTier, publicTier } = require('../lib/tiers');
+const { assertStartAllowed, latestStart } = require('../lib/dates');
 const { refundDeadline } = require('../lib/ledger');
 const stats = require('../lib/stats');
 
@@ -19,13 +20,14 @@ module.exports = function hostRoutes(app) {
     return e;
   }
 
+  // The organiser picks the deadline (hours before the event starts). The allowed range depends on their tier and is checked
+  // by assertWithinTier: tier 1 is 24 hours to 7 days, tier 2 up to 14 days, tier 3 up to 30 days, tiers 4 and 5 up to 60 days.
   function parseRefund(raw) {
     const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     if (r.enabled !== true) return { enabled: false, cutoffHours: null };
-    const cutoffHours = int(r.cutoffHours, { min: 0, max: 720, name: 'Refund window' });
-    if (!REFUND_CUTOFF_OPTIONS.includes(cutoffHours)) throw new HttpError(400, 'Choose one of the listed refund windows');
-    return { enabled: true, cutoffHours };
+    return { enabled: true, cutoffHours: int(r.cutoffHours, { min: 0, max: 8760, name: 'Refund deadline' }) };
   }
+  const sameRefund = (a, b) => !!a && !!b && !!a.enabled === !!b.enabled && (a.cutoffHours ?? null) === (b.cutoffHours ?? null);
   function parseEvent(b) {
     const startsAt = when(b.startsAt, 'Start time');
     const endsAt = b.endsAt ? when(b.endsAt, 'End time') : new Date(startsAt.getTime() + 4 * 3600000);
@@ -69,6 +71,12 @@ module.exports = function hostRoutes(app) {
     tiers: tiers ? tiers.map(t => ({ id: t.id, name: t.name, description: t.description || '', price: t.price, capacity: t.capacity, sold: t.sold })) : undefined
   });
 
+  // What this organiser may pick on the event form: the earliest and latest start, and the range for the refund deadline.
+  router.get('/api/host/event-limits', auth, async ctx => {
+    const tier = userTier(ctx), now = new Date();
+    return { now, minStartsAt: now, maxStartsAt: latestStart(tier, now), tier: publicTier(tier), refund: { minHours: tier.minRefundCutoffHours, maxHours: tier.maxRefundCutoffHours } };
+  });
+
   /* ----- images ----- */
   router.post('/api/host/images', { bodyLimit: 2.3 * 1024 * 1024 }, auth, async ctx => {
     limit(ctx, 'image', 30, 3600000, ctx.user.id);
@@ -104,7 +112,7 @@ module.exports = function hostRoutes(app) {
   router.post('/api/host/events', auth, async ctx => {
     limit(ctx, 'create-event', 30, 3600000, ctx.user.id);
     const f = parseEvent(ctx.body);
-    if (f.startsAt.getTime() < Date.now() - 3600000) throw new HttpError(400, 'The start time is in the past');
+    assertStartAllowed(userTier(ctx), f.startsAt);
     const rawTiers = ctx.body.tiers;
     if (!Array.isArray(rawTiers) || rawTiers.length < 1 || rawTiers.length > 10) throw new HttpError(400, 'Add between 1 and 10 ticket types');
     const tierInputs = rawTiers.map(t => parseTier(t && typeof t === 'object' ? t : {}));
@@ -130,7 +138,9 @@ module.exports = function hostRoutes(app) {
     const e = await ownEvent(ctx);
     if (e.status === 'cancelled') throw new HttpError(409, 'A cancelled event can no longer be edited.');
     const f = parseEvent(ctx.body);
-    assertWithinTier(userTier(ctx), { refund: f.refund });
+    // The date and the refund deadline are only re-checked when they change, so an old event can still be edited (a new description, say).
+    if (Math.floor(f.startsAt.getTime() / 60000) !== Math.floor(new Date(e.startsAt).getTime() / 60000)) assertStartAllowed(userTier(ctx), f.startsAt);
+    if (!sameRefund(e.refund, f.refund)) assertWithinTier(userTier(ctx), { refund: f.refund });
     const sold = await cols.tickets.countDocuments({ eventId: e.id });
     if (sold) {
       // Buyers bought under these terms: the date can't move earlier and refunds can't get stricter.
@@ -152,7 +162,8 @@ module.exports = function hostRoutes(app) {
       const tiers = await cols.tiers.find({ eventId: e.id }, P).toArray();
       if (!tiers.length) throw new HttpError(400, 'Add at least one ticket type before publishing');
       if (e.endsAt < new Date()) throw new HttpError(400, 'This event has already ended');
-      assertWithinTier(userTier(ctx), { ticketTypes: tiers, refund: e.refund });
+      if (e.status === 'draft' && new Date(e.startsAt) <= new Date()) throw new HttpError(400, 'The start time has passed. Edit the event and pick a new date before publishing.');
+      assertWithinTier(userTier(ctx), { ticketTypes: tiers });
       if (e.status !== 'published') await assertCanGoLive(ctx, e.id);
     }
     await cols.events.updateOne({ id: e.id }, { $set: { status, updatedAt: new Date() } });
@@ -170,13 +181,13 @@ module.exports = function hostRoutes(app) {
     return { ok: true };
   });
 
-  /* ----- cancelling: buyers get every naira back, the organiser covers the gateway's non-refundable fees ----- */
+  /* ----- cancelling: buyers get every naira back (ticket price AND the processing fee they paid); the organiser covers the fees ----- */
   router.get('/api/host/events/:id/cancel-preview', auth, async ctx => {
     const e = await ownEvent(ctx);
     if (e.status === 'cancelled') throw new HttpError(409, 'This event is already cancelled.');
     if (e.endsAt < new Date()) throw new HttpError(409, 'This event has already taken place.');
     const p = await refunds.previewCancel(e);
-    return { tickets: p.tickets, paidTickets: p.paidTickets, freeTickets: p.freeTickets, refundTotal: p.refundKobo / 100, processingFee: p.feeKobo / 100 };
+    return { tickets: p.tickets, paidTickets: p.paidTickets, freeTickets: p.freeTickets, refundTotal: p.refundKobo / 100, ticketTotal: p.ticketKobo / 100, feesRefunded: p.customerFeeKobo / 100, processingFee: p.feeKobo / 100 };
   });
   router.post('/api/host/events/:id/cancel', auth, async ctx => {
     limit(ctx, 'cancel', 10, 3600000, ctx.user.id);
@@ -184,13 +195,13 @@ module.exports = function hostRoutes(app) {
     if (ctx.body.confirmFee !== true) throw new HttpError(400, 'Please confirm that you understand the processing fee.');
     const reason = str(ctx.body.reason, { max: 200, name: 'Reason', required: false });
     const p = await refunds.cancelEvent(e, reason);
-    return { cancelled: true, tickets: p.tickets, refundTotal: p.refundKobo / 100, processingFee: p.feeKobo / 100 };
+    return { cancelled: true, tickets: p.tickets, refundTotal: p.refundKobo / 100, ticketTotal: p.ticketKobo / 100, feesRefunded: p.customerFeeKobo / 100, processingFee: p.feeKobo / 100 };
   });
 
   /* ----- ticket types ----- */
   async function checkTierFits(ctx, event, replacing, next) {
     const others = (await cols.tiers.find({ eventId: event.id }, P).toArray()).filter(t => t.id !== replacing);
-    assertWithinTier(userTier(ctx), { ticketTypes: [...others, next], refund: event.refund });
+    assertWithinTier(userTier(ctx), { ticketTypes: [...others, next] });
   }
   router.post('/api/host/events/:id/tiers', auth, async ctx => {
     const e = await ownEvent(ctx);

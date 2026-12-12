@@ -43,6 +43,17 @@ function EventView({ e }) {
   const q = Math.min(qty, max);
   const total = tier ? tier.price * q : 0;
   const gw = gateways.find(g => g.id === gateway) || gateways[0] || null;
+  // With Paystack's "Pass fees to customers" on, the processing fee is added on top of the ticket price. The server works it out.
+  const [quote, setQuote] = useState(null);
+  useEffect(() => {
+    setQuote(null);
+    if (!tier || tier.price <= 0 || !gw) return undefined;
+    let alive = true;
+    api(`/api/orders/quote?tierId=${encodeURIComponent(tier.id)}&quantity=${q}&gateway=${encodeURIComponent(gw.id)}`).then(r => alive && setQuote(r)).catch(() => {});
+    return () => { alive = false; };
+  }, [tierId, qty, gateway]); // eslint-disable-line react-hooks/exhaustive-deps
+  const fee = quote && quote.feePassed ? quote.fee : 0;
+  const payTotal = total + fee;
   const cheapest = e.tiers.filter(t => !t.soldOut).reduce((m, t) => Math.min(m, t.price), Infinity);
 
   // Keep the page from scrolling behind the sheet; coming back from the payment page must not leave the button stuck.
@@ -74,7 +85,7 @@ function EventView({ e }) {
 
   const longDesc = (e.description || '').length > 260;
   const canBuy = !draft && !cancelled;
-  const label = total > 0 ? `Pay ${money(total)}` : 'Get free ticket';
+  const label = total > 0 ? `Pay ${money(payTotal)}` : 'Get free ticket';
 
   return (
     <>
@@ -95,7 +106,7 @@ function EventView({ e }) {
               <li><span className="fi"><Icon name="calendar" /></span><div><b>{fmtWhen(e.startsAt)}</b><span>Until {fmtClock(e.endsAt)}</span></div></li>
               <li><span className="fi"><Icon name="pin" /></span><div><b>{e.venue}</b><span>{[e.address, e.city].filter(Boolean).join(', ')}</span><br /><a href={mapsLink(e)} target="_blank" rel="noopener noreferrer">Open in Maps</a></div></li>
               <li><span className="fi"><Icon name="user2" /></span><div><b>{e.hostName}</b><span>Organiser</span></div></li>
-              <li><span className="fi"><Icon name="shield" /></span><div><b>{e.refundPolicy ? 'Refunds available' : 'No refunds'}</b><span>{e.refundPolicy ? `Until ${fmtDate(e.refundPolicy.deadline)} (${cutoffLabel(e.refundPolicy.cutoffHours)})` : 'The organiser doesn’t offer refunds for this event'}</span></div></li>
+              <li><span className="fi"><Icon name="shield" /></span><div><b>{e.refundPolicy ? 'Refunds available' : 'No refunds'}</b><span>{e.refundPolicy ? `Ticket price refundable until ${fmtDate(e.refundPolicy.deadline)} (${cutoffLabel(e.refundPolicy.cutoffHours)})` : 'The organiser doesn’t offer refunds for this event'}</span></div></li>
             </ul>
             {e.description ? (
               <div className="about"><h2>About</h2><p className={`desc ${longDesc && !more ? 'clamp' : ''}`}>{e.description}</p>{longDesc ? <button className="linkbtn" type="button" style={{ justifySelf: 'start', color: 'var(--acc)' }} onClick={() => setMore(!more)}>{more ? 'Show less' : 'Read more'}</button> : null}</div>
@@ -142,9 +153,10 @@ function EventView({ e }) {
                   </fieldset>
                 ) : null}
                 <div className="paybar">
-                  <div className="total"><span>Total</span><span id="tot">{total > 0 ? money(total) : 'Free'}</span></div>
+                  {fee > 0 ? <><div className="feeline"><span>Tickets</span><b>{money(total)}</b></div><div className="feeline"><span>Payment processing fee</span><b>{money(fee)}</b></div></> : null}
+                  <div className="total"><span>Total</span><span id="tot">{total > 0 ? money(payTotal) : 'Free'}</span></div>
                   <button className="btn block big" id="pay" type="submit" disabled={busy || (total > 0 && !gw)}>{busy ? (total > 0 ? `Taking you to ${gw ? gw.label : 'payment'}…` : 'Please wait…') : total > 0 && !gw ? 'Payments unavailable' : label}</button>
-                  <p className="note" style={{ textAlign: 'center' }}>{total > 0 ? (gw ? `Secure payment by ${gw.label}. Your ticket appears right after.` : 'Online payment isn’t switched on yet.') : 'Your QR ticket appears right after.'}</p>
+                  <p className="note" style={{ textAlign: 'center' }}>{total > 0 ? (gw ? `Secure payment by ${gw.label}. Your ticket appears right after and is emailed to you.${fee > 0 ? ' The processing fee is not refundable.' : ''}` : 'Online payment isn’t switched on yet.') : 'Your QR ticket appears right after and is emailed to you.'}</p>
                 </div>
               </form>
             </aside>

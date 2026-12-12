@@ -59,6 +59,7 @@ module.exports = function adminRoutes(app) {
       if (u && !u.tierPinned && (u.tier || 1) < 2) await cols.users.updateOne({ id: userId }, { $set: { tier: 2 } });
     }
     await audit(ctx, 'kyc.' + decision, userId, reason);
+    app.notify.kycDecision(userId, { approved: decision === 'approve', reason });
     return { ok: true };
   });
 
@@ -74,6 +75,7 @@ module.exports = function adminRoutes(app) {
     const r = await cols.payouts.findOneAndUpdate({ id: idLike(ctx.params.id), status: 'requested' }, { $set: { status: 'paid', paidAt: new Date(), reference, processedBy: ctx.user.id } }, { returnDocument: 'after', ...P });
     if (!r) throw new HttpError(409, 'This payout is not waiting to be paid.');
     await audit(ctx, 'payout.paid', r.id, reference);
+    app.notify.payoutDecision(r, { paid: true, reference });
     return { ok: true };
   });
   router.post('/api/admin/payouts/:id/reject', admin, async ctx => {
@@ -81,6 +83,7 @@ module.exports = function adminRoutes(app) {
     const r = await cols.payouts.findOneAndUpdate({ id: idLike(ctx.params.id), status: 'requested' }, { $set: { status: 'rejected', rejectionReason: reason, processedBy: ctx.user.id, paidAt: null } }, { returnDocument: 'after', ...P });
     if (!r) throw new HttpError(409, 'This payout is not waiting to be paid.');
     await audit(ctx, 'payout.rejected', r.id, reason);
+    app.notify.payoutDecision(r, { paid: false, reason });
     return { ok: true };
   });
 
@@ -95,8 +98,10 @@ module.exports = function adminRoutes(app) {
   router.post('/api/admin/organisers/:id/tier', admin, async ctx => {
     const tier = int(ctx.body.tier, { min: 1, max: 5, name: 'Tier' });
     const id = idLike(ctx.params.id);
+    const before = await cols.users.findOne({ id }, P);
     const r = await cols.users.updateOne({ id }, { $set: { tier, tierPinned: ctx.body.pinned === true } });
     if (!r.matchedCount) throw new HttpError(404, 'Not found');
+    if (before && (before.tier || 1) !== tier) app.notify.tierChanged(id, { from: before.tier || 1, to: tier });
     await audit(ctx, 'tier.set', id, `${TIERS[tier].name}${ctx.body.pinned === true ? ' (pinned)' : ''}`);
     return { ok: true };
   });
@@ -128,5 +133,33 @@ module.exports = function adminRoutes(app) {
     if (!r) throw new HttpError(409, 'This order is not waiting for a refund.');
     await audit(ctx, 'order.refunded', r.ref, note);
     return { ok: true };
+  });
+
+  /* ----- email everyone: announcements with {{placeholders}} ----- */
+  router.get('/api/admin/email/setup', admin, async () => ({ enabled: app.mailer.enabled, variables: app.broadcasts.variables, history: await app.broadcasts.history() }));
+  const mailInput = ctx => ({
+    subject: str(ctx.body.subject, { min: 3, max: 120, name: 'Subject' }),
+    body: str(ctx.body.body, { min: 5, max: 5000, name: 'Message', multiline: true }),
+    audience: ctx.body.audience, serviceNotice: ctx.body.serviceNotice === true
+  });
+  router.post('/api/admin/email/preview', admin, async ctx => {
+    const m = mailInput(ctx);
+    const me = await cols.users.findOne({ id: ctx.user.id }, P);
+    return app.broadcasts.preview({ ...m, sampleUser: me });
+  });
+  router.post('/api/admin/email/test', admin, async ctx => {
+    limit(ctx, 'email-test', 20, 3600000, ctx.user.id);
+    const m = mailInput(ctx);
+    const me = await cols.users.findOne({ id: ctx.user.id }, P);
+    const r = await app.broadcasts.sendTest({ subject: m.subject, body: m.body, user: me });
+    await audit(ctx, 'email.test', ctx.user.id, m.subject);
+    return r;
+  });
+  router.post('/api/admin/email/send', admin, async ctx => {
+    limit(ctx, 'email-send', 6, 3600000, ctx.user.id);
+    const m = mailInput(ctx);
+    const r = await app.broadcasts.start({ ...m, adminId: ctx.user.id, expectCount: int(ctx.body.expectCount, { min: 0, max: 1e6, name: 'Recipient count' }) });
+    await audit(ctx, 'email.send', r.id, `${m.subject} -> ${r.total}`);
+    ctx.json(202, r);
   });
 };

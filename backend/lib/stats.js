@@ -17,7 +17,8 @@ function salesByDay(orders, days = 30, now = new Date()) {
 }
 
 const isLive = t => t.refundState !== 'refunded';
-const refundedKobo = (refunds, pick = () => true) => refunds.filter(pick).reduce((s, r) => s + r.refundKobo, 0);
+// Revenue counts the TICKET part of a refund only: a processing fee the customer paid on top was never part of sales.
+const refundedKobo = (refunds, pick = () => true) => refunds.filter(pick).reduce((s, r) => s + (r.ticketKobo ?? r.refundKobo), 0);
 
 function tierStats(tiers, orders, tickets, refunds = []) {
   return tiers.map(t => {

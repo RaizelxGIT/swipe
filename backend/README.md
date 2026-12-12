@@ -6,7 +6,7 @@ Plain Node (no web framework), MongoDB, Paystack. Only two npm dependencies: `mo
 npm install
 npm run demo        # in-memory database with demo data, http://localhost:3000
 npm run dev         # same as demo; use `npm start` with a real MONGODB_URI
-npm test            # 33 tests
+npm test            # 65 tests
 npm run make-admin -- you@example.com
 ```
 
@@ -22,7 +22,10 @@ lib/core.js         sessions, stock holds, order fulfilment
 lib/refunds.js      buyer refunds, event cancellation, Paystack refund updates
 lib/tiers.js        organiser tiers and how people move up (edit the numbers here)
 lib/ledger.js       earnings, release rules by tier, balance
-lib/fees.js         Paystack fee estimate
+lib/fees.js         Paystack fee estimate, fee passing, refund maths
+lib/mailer.js       Resend client (no SDK); lib/mailTemplates.js, lib/notify.js: what gets emailed
+lib/otp.js          6-digit email codes; lib/broadcast.js: admin announcements
+lib/dates.js        how far ahead events may be scheduled, per tier
 lib/vault.js        AES-256-GCM for ID and bank numbers
 routes/             auth, public (discovery, images, share links), orders (checkout, tickets, webhook), host, account, admin
 test/               unit + end-to-end tests with an in-memory database and fake Paystack/Google
@@ -31,8 +34,8 @@ test/               unit + end-to-end tests with an in-memory database and fake 
 ## The rules it enforces
 
 - **Checkout:** tickets are held for 20 minutes while a buyer pays. They are issued only after Paystack confirms `success` for the exact amount in NGN (on return and via the signed webhook). A payment that lands after sell-out or cancellation is refunded or flagged.
-- **Refunds:** each event sets its own refund window (hours before the start, or none). Buyer refunds return the price minus the share of Paystack's non-refundable fee. If the organiser cancels, every buyer is refunded in full and the organiser carries the fees (shown as a warning first).
-- **Tiers:** Starter (50 tickets per event, ₦4,000 max, refunds close at least 24 h before, paid after the event) up to Elite. Tier 2 needs an approved identity check; tiers 3-5 are earned from successful events and their size. Tier limits are enforced on create, edit and publish.
+- **Refunds:** the organiser picks the refund deadline (hours before the start, or none) inside the range of their tier. A buyer who cancels gets the ticket price back, not the processing fee they paid. If the organiser cancels, every buyer gets the ticket price and the processing fee back and the organiser carries the fee (shown as a warning first).
+- **Tiers:** Starter (50 tickets per event, ₦4,000 max, refund deadline 24 h to 7 days before, events up to 60 days ahead, paid after the event) up to Elite. Tier 2 needs an approved identity check; tiers 3-5 are earned from successful events and their size. Tier limits are enforced on create, edit and publish.
 - **Money:** a ledger records sales (net of fees) and refunds per event; the tier decides when earnings are released. Payout requests are sent by an admin and marked paid with a transfer reference.
 
 ## Security
@@ -41,4 +44,4 @@ Passwords hashed with scrypt; session tokens stored hashed in `HttpOnly` cookies
 
 ## Known limits
 
-No email verification or password reset yet (needs an email provider). Rate limits are in memory, so use one API instance or move them to Redis. Payout transfers are sent by an admin, not automated.
+Announcement sends run in the API process: a restart in the middle of one leaves it marked "interrupted" in Admin > Email users. Rate limits are in memory, so use one API instance or move them to Redis. Payout transfers are sent by an admin, not automated.

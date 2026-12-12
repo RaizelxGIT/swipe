@@ -6,6 +6,7 @@ import Discover from './pages/Discover.jsx';
 import EventPage from './pages/EventPage.jsx';
 import PayReturn from './pages/PayReturn.jsx';
 import Auth from './pages/Auth.jsx';
+import { Forgot, VerifyEmail } from './pages/Account2.jsx';
 import { MyTickets, TicketPage } from './pages/Tickets.jsx';
 import HostOverview from './pages/host/Overview.jsx';
 import EventDash from './pages/host/EventDash.jsx';
@@ -24,6 +25,8 @@ const routes = [
   { path: '/ticket/:code', element: <TicketPage /> },
   { path: '/login', element: <Auth /> },
   { path: '/signup', element: <Auth /> },
+  { path: '/forgot', element: <Forgot /> },
+  { path: '/verify', element: <VerifyEmail />, auth: true },
   { path: '/host', element: <HostOverview />, auth: true },
   { path: '/host/new', element: <EventForm />, auth: true },
   { path: '/host/account', element: <Account />, auth: true },

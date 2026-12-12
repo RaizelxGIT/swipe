@@ -7,6 +7,16 @@ module.exports = function orderRoutes(app) {
   const { router, cols, core, limit, paystack, gateways, refunds } = app;
   const P = core.P;
 
+  // What this checkout will cost, shown before the buyer pays. With Paystack's "Pass fees to customers" on, the processing fee is added on top.
+  router.get('/api/orders/quote', async ctx => {
+    limit(ctx, 'quote', 120, 600000);
+    const tier = await cols.tiers.findOne({ id: idLike(ctx.query.tierId, 'Ticket type not found') }, P);
+    if (!tier) throw new HttpError(404, 'Ticket type not found');
+    const quantity = int(ctx.query.quantity, { min: 1, max: 10, name: 'Quantity' });
+    const gateway = tier.price > 0 ? (ctx.query.gateway ? gateways.pick(oneOf(ctx.query.gateway, gateways.ids, 'Payment method')) : gateways.pick()) : null;
+    return core.quote({ tier, quantity, gateway });
+  });
+
   // Buyer checkout. Free tickets are issued straight away. Paid ones return either a Paystack checkout URL
   // ({ authorizationUrl }) or an Interswitch payment form for the browser to POST ({ form }), depending on the buyer's choice.
   router.post('/api/orders', async ctx => {
@@ -27,7 +37,7 @@ module.exports = function orderRoutes(app) {
       } else gateway = gateways.pick();
     }
     const urls = { web: `${app.origin(ctx)}/pay/return`, api: `${app.apiOrigin(ctx)}/api/pay/interswitch/return` };
-    const out = await core.createOrder({ event, tier, quantity, name, email, gateway, urls });
+    const out = await core.createOrder({ event, tier, quantity, name, email, gateway, urls, buyerId: ctx.user ? ctx.user.id : null });
     if (out.tickets) return { tickets: out.tickets.map(t => ({ code: t.code })) };
     return out;
   });
@@ -42,7 +52,7 @@ module.exports = function orderRoutes(app) {
       if (data.status === 'failed') throw new HttpError(402, 'The payment was not completed.');
       throw new HttpError(409, 'Your payment is still processing. Check again in a moment.');
     }
-    await core.confirmPaid(order.ref, { amount: data.amount, currency: data.currency, fees: data.fees, gatewayPaymentId: data.paymentId });
+    await core.confirmPaid(order.ref, { amount: data.amount, currency: data.currency, fees: data.fees, requestedAmount: data.requestedAmount, gatewayPaymentId: data.paymentId });
   }
 
   router.post('/api/orders/:ref/verify', async ctx => {
@@ -62,8 +72,18 @@ module.exports = function orderRoutes(app) {
     let evt; try { evt = JSON.parse(ctx.rawBody.toString('utf8')); } catch { throw new HttpError(400, 'Bad payload'); }
     const d = evt && evt.data;
     if (evt && evt.event === 'charge.success' && d && d.status === 'success' && core.REF_RE.test(String(d.reference))) {
-      try { await core.confirmPaid(d.reference, { amount: d.amount, currency: d.currency, fees: d.fees }); }
-      catch (e) { console.error('Webhook could not fulfil', d.reference, e.message); }
+      try {
+        let paid = { amount: d.amount, currency: d.currency, fees: d.fees, requestedAmount: d.requested_amount };
+        // With "Pass fees to customers" on, Paystack charges price + fee. If the webhook doesn't say what we asked for, ask Paystack directly.
+        if (paid.requestedAmount === undefined) {
+          const order = await cols.orders.findOne({ ref: d.reference }, P);
+          if (order && order.status !== 'paid' && paid.amount !== order.amountKobo) {
+            const v = await gateways.forOrder(order).verify(order);
+            if (v.status === 'success') paid = { amount: v.amount, currency: v.currency, fees: v.fees, requestedAmount: v.requestedAmount };
+          }
+        }
+        await core.confirmPaid(d.reference, paid);
+      } catch (e) { console.error('Webhook could not fulfil', d.reference, e.message); }
     } else if (evt && typeof evt.event === 'string' && evt.event.startsWith('refund.')) {
       try { await refunds.handleRefundWebhook(evt); } catch (e) { console.error('Refund webhook failed', e.message); }
     }
@@ -120,6 +140,26 @@ module.exports = function orderRoutes(app) {
       refund: el ? { ok: el.ok, reason: el.reason, message: el.message, deadline: el.deadline, ticketPrice: el.unitKobo / 100, refundAmount: el.refundKobo / 100, processingFee: el.feeKobo / 100 } : null
     };
   }
+  // The tickets of the signed-in account, on any device: the ones bought while logged in, plus (once the email is verified)
+  // the ones bought with the account's email address. An unverified email is NOT enough: anyone can type someone else's address.
+  router.get('/api/tickets/mine', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    limit(ctx, 'tickets-mine', 60, 600000, ctx.user.id);
+    const or = [{ buyerId: ctx.user.id }];
+    if (ctx.user.emailVerified) or.push({ email: ctx.user.email });
+    const list = await cols.tickets.find({ $or: or }, P).sort({ createdAt: -1 }).limit(150).toArray();
+    return { tickets: await Promise.all(list.map(ticketView)), emailVerified: !!ctx.user.emailVerified };
+  });
+  // Tickets saved on this device (a ticket code works like a key) get attached to the account, so other devices show them too.
+  router.post('/api/tickets/claim', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    limit(ctx, 'tickets-claim', 30, 600000, ctx.user.id);
+    const codes = (Array.isArray(ctx.body.codes) ? ctx.body.codes : []).filter(c => typeof c === 'string').map(core.normCode).filter(c => core.CODE_RE.test(c)).slice(0, 50);
+    if (!codes.length) return { claimed: 0 };
+    const r = await cols.tickets.updateMany({ code: { $in: codes }, buyerId: null }, { $set: { buyerId: ctx.user.id } });
+    return { claimed: r.modifiedCount || 0 };
+  });
+
   router.get('/api/tickets/:code', async ctx => {
     limit(ctx, 'ticket', 120, 600000);
     const code = core.normCode(ctx.params.code);

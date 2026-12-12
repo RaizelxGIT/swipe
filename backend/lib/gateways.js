@@ -16,7 +16,7 @@ function createGateways({ paystack, interswitch }) {
     async verify(order) {
       const d = await paystack.verify(order.ref);
       const status = d.status === 'success' ? 'success' : ['failed', 'abandoned', 'reversed'].includes(d.status) ? 'failed' : 'pending';
-      return { status, amount: d.amount, currency: d.currency, fees: d.fees };
+      return { status, amount: d.amount, currency: d.currency, fees: d.fees, requestedAmount: d.requested_amount };
     },
     refund: ({ order, amountKobo, reference, customerNote, merchantNote }) => paystack.refund({ transaction: order.ref, amountKobo, reference, customerNote, merchantNote })
   };

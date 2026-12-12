@@ -10,6 +10,7 @@ export const toInput = iso => new Date(new Date(iso).getTime() + 3600000).toISOS
 export const lagosDate = (offset = 0) => new Date(Date.now() + 3600000 + offset * 86400000).toISOString().slice(0, 10);
 export const pct = (a, b) => (b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0);
 export const cutoffLabel = h => (h === 0 ? 'until the event starts' : h === 1 ? '1 hour before' : h % 24 === 0 ? `${h / 24 === 1 ? '24 hours' : h / 24 + ' days'} before` : `${h} hours before`);
+export const daysText = h => (h % 24 === 0 ? `${h / 24} day${h === 24 ? '' : 's'}` : `${h} hours`);
 export const eventLink = id => `${location.origin}/e/${id}`;
 
 /* ---- day grouping and date badges (all in Lagos time) ---- */

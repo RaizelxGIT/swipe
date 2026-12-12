@@ -53,6 +53,8 @@ Always: `NODE_ENV=production`, `DATA_KEY`, a `sk_live_` Paystack key, and a Pays
 | backend | `TRUST_PROXY` | number of reverse proxies in front of the API |
 | backend | `DATA_KEY` | 32-byte hex key that encrypts ID and bank numbers (required in production) |
 | backend | `PAYSTACK_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS` | integrations |
+| backend | `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_REPLY_TO` | email through Resend (see **Email** below) |
+| backend | `PAYSTACK_PASS_FEES` | `1` when "Pass fees to customers" is on in the Paystack dashboard, so checkout shows the fee up front |
 | backend | `INTERSWITCH_MERCHANT_CODE`, `INTERSWITCH_PAY_ITEM_ID`, `INTERSWITCH_MODE` (`TEST`/`LIVE`) | Interswitch checkout. Both gateways set = buyers choose; one set = just that one |
 | backend | `INTERSWITCH_WEBHOOK_SECRET` | verifies Interswitch webhooks (recommended) |
 | backend | `INTERSWITCH_CLIENT_ID`, `INTERSWITCH_CLIENT_SECRET`, `INTERSWITCH_REFUND_URL` | optional: automatic Interswitch refunds (otherwise an admin sends them, see below) |
@@ -81,6 +83,42 @@ What was **not** tested against the real Interswitch sandbox (it needs your merc
 - Split deployments (shape C): the Vercel CSP in `deploy/vercel.json` already allows posting to Interswitch; also set `API_URL`.
 - Bank-account name checks for payouts still use Paystack's API, so keep `PAYSTACK_SECRET_KEY` set if you pay organisers out.
 
+## Email (Resend)
+
+Set `RESEND_API_KEY` and `MAIL_FROM` (an address on a domain you verified in Resend). Without them nothing is sent, and in development the one-time codes are printed in the API console.
+
+| Email | When |
+|---|---|
+| Tickets | right after a purchase (paid or free): QR code per ticket, receipt, refund deadline |
+| One-time codes | confirm your email after signing up; reset a forgotten password (`/forgot`). 6 digits, 10 minutes, 5 tries |
+| Alerts | password changed, refund started, event cancelled (with the buyer's total refund), identity check decision, tier change, payout sent or declined |
+| Announcements | **Admin > Email users**: write once with `{{first_name}}`, `{{tier}}`, `{{tickets_per_event}}`, `{{live_events}}` and more, pick an audience (everyone, organisers, buyers, by tier), preview, send yourself a test, then send. Sent in batches of 100. Every announcement has an unsubscribe link; "service notice" ignores unsubscribes |
+
+Email never blocks a purchase or refund: failures are logged and the ticket is still issued (it is also always available in the app and at its link).
+
+## Paying the processing fee: Paystack fee passing
+
+Paystack's own switch does this: **Dashboard > Settings > Preferences > Transaction fees > "Pass fees to customers"**. There is no API flag for it, so turn it on there and set `PAYSTACK_PASS_FEES=1` here. Paystack then charges ticket price + its fee, and the organiser receives the exact ticket price. The code accepts the larger charge when Paystack's `requested_amount` equals the order price (an underpayment is still refused) and records the fee the customer paid.
+
+- **Buyer cancels:** gets the ticket price back. The processing fee they paid is not refunded.
+- **Organiser cancels the event:** every buyer gets the ticket price **and** the processing fee back, and the organiser carries the fee.
+- With the switch off (and for Interswitch) nothing is added at checkout and the older rule applies: the buyer's refund is reduced by the non-refundable fee share.
+
+## Event rules by tier
+
+| Tier | Refund deadline the organiser may pick | Event can start up to |
+|---|---|---|
+| 1 Starter | 24 hours to 7 days before | 60 days ahead |
+| 2 Verified | 24 hours to 14 days | 6 months |
+| 3 Established | 24 hours to 30 days | 8 months |
+| 4 Pro, 5 Elite | 24 hours to 60 days | 12 months |
+
+Organisers type their own deadline (hours or days). The form checks the date and the deadline as they type, and the API enforces the same rules (`GET /api/host/event-limits` feeds the form). Past dates are refused; an existing event's date is only re-checked when it is changed. Numbers live in `backend/lib/tiers.js`.
+
+## Tickets on every device
+
+Orders placed while logged in are linked to the account, and `My tickets` loads them from the server on any device (`GET /api/tickets/mine`). Tickets bought as a guest with the account's email show up once that email is confirmed with a code (an unconfirmed address could be typed by anyone). Codes saved on a device are attached to the account when the owner opens My tickets.
+
 ## Selfie check (identity verification)
 
 The KYC form has a **Selfie check**. The person opens the camera, centres their face, and does three actions the server picked at random (turn left, turn right, blink, open mouth; never the same sequence twice in a row), then holds still while the selfie is taken. It runs on the phone (a small face-landmark model, self-hosted in `frontend/public/face-models`, loaded only when the camera opens) and is submitted with the form.
@@ -97,4 +135,4 @@ The site is mobile-first: bottom tab bar, search with filters in a sheet, a date
 
 ## Tests
 
-`npm test` runs 48 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.
+`npm test` runs 65 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.

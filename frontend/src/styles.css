@@ -430,3 +430,17 @@ body.nobar .install{bottom:calc(86px + var(--sab))}
   .hello p{display:block}
   .cam .view{width:min(520px,calc((100dvh - 240px) * .75))}
 }
+
+/* ---------- email codes, fee lines, date hints ---------- */
+.verifybar{margin:0;border-radius:0;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;text-align:center;font-size:.92rem}
+.verifybar a{font-weight:700;color:inherit}
+.codein{font-size:1.8rem;letter-spacing:.5em;text-align:center;font-variant-numeric:tabular-nums}
+.feeline{display:flex;justify-content:space-between;gap:12px;font-size:.92rem;color:var(--mut)}
+.feeline b{color:var(--ink);font-weight:600}
+.hint{color:var(--mut);font-size:.84rem;margin:0}
+.hint.bad{color:var(--bad)}
+.unitrow{display:grid;grid-template-columns:1fr auto;gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.varchip{border:1px dashed var(--line);background:#fff;border-radius:99px;padding:6px 12px;font-size:.82rem;font-family:ui-monospace,Menlo,monospace;cursor:pointer}
+.varchip:hover{border-color:var(--acc);color:var(--acc)}
+.mailprev{background:var(--wash);border-radius:14px;padding:14px 16px;white-space:pre-wrap;line-height:1.5}

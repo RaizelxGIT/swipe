@@ -82,6 +82,14 @@ function InstallBanner() {
   );
 }
 
+// Shown to signed-in people whose email isn't confirmed yet. Tickets bought with that address only follow the account to other devices once it is.
+function VerifyBanner() {
+  const { me } = useSession();
+  const { pathname } = useLocation();
+  if (!me || me.emailVerified || pathname === '/verify') return null;
+  return <div className="banner verifybar" role="status"><span>Confirm your email to see your tickets on every device.</span> <Link to={'/verify?next=' + encodeURIComponent(pathname)}>Enter code</Link></div>;
+}
+
 export default function Layout({ children }) {
   const { pathname } = useLocation();
   // The event page has its own sticky "Get tickets" bar, so the tab bar steps aside there.
@@ -90,6 +98,7 @@ export default function Layout({ children }) {
   return (
     <>
       <Header />
+      <VerifyBanner />
       <main id="app" tabIndex={-1}>{children}</main>
       {hideBar ? null : <TabBar />}
       <InstallBanner />

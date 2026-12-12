@@ -4,12 +4,13 @@ const { start } = require('../server');
 const { createPaystack } = require('../lib/paystack');
 const { createInterswitch } = require('../lib/interswitch');
 const { HttpError } = require('../lib/errors');
-const { estimateFeeKobo } = require('../lib/fees');
+const { estimateFeeKobo, estimatePassedFeeKobo } = require('../lib/fees');
+const { createMailer } = require('../lib/mailer');
 
 const SECRET = 'sk_test_fake';
 const ISW_WEBHOOK_SECRET = 'isw-webhook-secret';
 function makeFakes() {
-  const log = { init: [], refunds: [], verifyStatus: 'success', refundFail: false, refundRefs: new Set(), iswPaid: new Map(), iswRefunds: [], iswTokens: 0 };
+  const log = { init: [], refunds: [], verifyStatus: 'success', refundFail: false, refundRefs: new Set(), iswPaid: new Map(), iswRefunds: [], iswTokens: 0, passFees: false, mail: [], mailFail: null };
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   const fetchImpl = async (url, init) => {
     const body = init.body ? JSON.parse(init.body) : null;
@@ -18,6 +19,8 @@ function makeFakes() {
       const ref = decodeURIComponent(url.split('/transaction/verify/')[1]);
       const i = log.init.find(x => x.reference === ref);
       if (!i) return json(404, { status: false, message: 'Transaction reference not found' });
+      // With "Pass fees to customers" on, Paystack charges price + fee and reports what we asked for as requested_amount.
+      if (log.passFees) { const fee = estimatePassedFeeKobo(i.amount); return json(200, { status: true, data: { status: log.verifyStatus, amount: i.amount + fee, requested_amount: i.amount, currency: 'NGN', reference: ref, fees: fee } }); }
       return json(200, { status: true, data: { status: log.verifyStatus, amount: i.amount, currency: 'NGN', reference: ref, fees: log.fees ?? estimateFeeKobo(i.amount) } });
     }
     if (url.endsWith('/refund')) {
@@ -51,13 +54,21 @@ function makeFakes() {
     }
     throw new Error('unexpected interswitch fetch ' + url);
   };
+  // Fake Resend: records every request. log.mailFail = { status } makes the next requests fail.
+  const resendFetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    log.mail.push({ url, body, headers: init.headers });
+    if (log.mailFail) { const f = log.mailFail; if (f.times !== undefined && --f.times < 0) log.mailFail = null; else return { ok: false, status: f.status, headers: { get: () => null }, json: async () => ({ message: f.message || 'nope' }) }; }
+    const n = log.mail.length;
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => (url.endsWith('/batch') ? { data: body.map((_, i) => ({ id: `em_${n}_${i}` })) } : { id: 'em_' + n }) };
+  };
   const google = { enabled: true, verify: async t => { if (!t.startsWith('good.')) throw new HttpError(401, 'Google sign-in failed. Try again.'); return { sub: 'g-' + t, email: t.split('.')[1] + '@example.com', name: 'Gee User' }; } };
-  return { log, fetchImpl, iswFetch, google };
+  return { log, fetchImpl, iswFetch, google, resendFetch };
 }
 
 async function setup(config = {}, { interswitch: iswOpts } = {}) {
   const f = makeFakes();
-  const srv = await start({ config: { port: 0, memory: true, appUrl: '', limitScale: 1000, ...config }, env: {}, seed: false, paystack: createPaystack({ secret: SECRET, fetchImpl: f.fetchImpl }), interswitch: createInterswitch(iswOpts === false ? {} : { merchantCode: 'MX_TEST', payItemId: 'PI_TEST', webhookSecret: ISW_WEBHOOK_SECRET, clientId: 'cid', clientSecret: 'csecret', fetchImpl: f.iswFetch, ...(iswOpts || {}) }), google: f.google });
+  const srv = await start({ config: { port: 0, memory: true, appUrl: '', limitScale: 1000, ...config }, env: {}, seed: false, paystack: createPaystack({ secret: SECRET, fetchImpl: f.fetchImpl }), interswitch: createInterswitch(iswOpts === false ? {} : { merchantCode: 'MX_TEST', payItemId: 'PI_TEST', webhookSecret: ISW_WEBHOOK_SECRET, clientId: 'cid', clientSecret: 'csecret', fetchImpl: f.iswFetch, ...(iswOpts || {}) }), google: f.google, mailer: createMailer({ apiKey: 're_test', from: 'Swipe <hello@swipe.test>', fetchImpl: f.resendFetch, wait: async () => {}, log: false }) });
   const base = 'http://localhost:' + srv.port;
   class Client {
     constructor() { this.cookie = ''; }
@@ -105,6 +116,10 @@ async function setup(config = {}, { interswitch: iswOpts } = {}) {
     if (v.status !== 200) throw new Error('verify failed ' + JSON.stringify(v.body));
     return { email, codes: v.body.tickets.map(t => t.code), ref: o.body.reference, client: c };
   }
+  // The newest 6-digit code emailed to `to`
+  const lastCode = to => { const m = [...f.log.mail].reverse().find(x => x.body.to.includes(to) && /\d{6} is your Swipe code/.test(x.body.subject)); return m ? m.body.subject.slice(0, 6) : null; };
+  // batch requests carry an array of messages: flatten them so tests see one entry per email
+  const mailTo = to => f.log.mail.flatMap(x => (Array.isArray(x.body) ? x.body.map(b => ({ ...x, body: b })) : [x])).filter(x => x.body.to.includes(to));
   const sign = payload => crypto.createHmac('sha512', SECRET).update(payload).digest('hex');
   const webhook = (event, data) => { const body = JSON.stringify({ event, data }); return fetch(base + '/api/webhooks/paystack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-paystack-signature': sign(body) }, body }); };
   const waitFor = async (fn, ms = 3000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await fn()) return true; await new Promise(r => setTimeout(r, 25)); } return false; };
@@ -112,6 +127,6 @@ async function setup(config = {}, { interswitch: iswOpts } = {}) {
   const iswWebhook = (event, data, sig) => { const body = JSON.stringify({ event, data }); return fetch(base + '/api/webhooks/interswitch', { method: 'POST', headers: { 'content-type': 'application/json', 'x-interswitch-signature': sig ?? iswSign(body) }, body }); };
   // The customer's browser comes back from Interswitch with a form POST
   const iswReturn = (fields) => fetch(base + '/api/pay/interswitch/return', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString(), redirect: 'manual' });
-  return { srv, base, Client, iswWebhook, iswReturn, signup, createEvent, buy, eventBody, future, webhook, waitFor, PW, ...f, close: () => srv.close() };
+  return { srv, base, Client, lastCode, mailTo, iswWebhook, iswReturn, signup, createEvent, buy, eventBody, future, webhook, waitFor, PW, ...f, close: () => srv.close() };
 }
 module.exports = { setup, makeFakes };

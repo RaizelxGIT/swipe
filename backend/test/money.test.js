@@ -23,8 +23,10 @@ test('Starter limits: 50 tickets, ₦4,000, 24h refund cutoff, 3 live events', a
   const bad = async (o, re) => { const r = await h.post('/api/host/events', T.eventBody(o)); assert.equal(r.status, 403, JSON.stringify(r.body)); assert.match(r.body.error, re); assert.equal(r.body.upgrade, true); };
   await bad({ tiers: [{ name: 'Aa', price: 100, capacity: 51 }] }, /up to 50 tickets.*Verify your identity/);
   await bad({ tiers: [{ name: 'Aa', price: 4001, capacity: 10 }] }, /₦4,000 per ticket/);
-  await bad({ refund: { enabled: true, cutoffHours: 12 } }, /at least 24 hours/);
-  assert.equal((await h.post('/api/host/events', T.eventBody({ refund: { enabled: true, cutoffHours: 100 } }))).status, 400);
+  await bad({ refund: { enabled: true, cutoffHours: 12 } }, /at least 1 day \(24 hours\)/);
+  await bad({ refund: { enabled: true, cutoffHours: 200 } }, /up to 7 days/);
+  assert.equal((await h.post('/api/host/events', T.eventBody({ publish: false, refund: { enabled: true, cutoffHours: 100 } }))).status, 201, 'any hour count inside the tier range is fine');
+  assert.equal((await h.post('/api/host/events', T.eventBody({ refund: { enabled: true, cutoffHours: -1 } }))).status, 400);
   assert.equal((await h.post('/api/host/events', T.eventBody({ tiers: [{ name: 'Aa', price: 4000, capacity: 30 }, { name: 'Bb', price: 0, capacity: 20 }], refund: { enabled: false } }))).status, 201);
   const e2 = await T.createEvent(h), e3 = await T.createEvent(h);
   const fourth = await h.post('/api/host/events', T.eventBody());
@@ -67,7 +69,8 @@ test('buyer refund: window, fee deducted, Paystack called with a safe reference,
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 48 } })).status, 409);
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: false } })).status, 409);
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, startsAt: T.future(1) })).status, 409);
-  assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 12 } })).status, 200);
+  assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 24 } })).status, 200);
+  assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 12 } })).status, 403, 'below the 24 hour minimum');
 });
 
 test('refunds: free tickets, closed window, no-refund events, and Paystack failures', async () => {
@@ -172,7 +175,7 @@ test('KYC: submit, privacy, admin review, tier 2 unlocks higher limits', async (
   assert.equal((await admin.post(`/api/admin/kyc/${org.id}/decision`, { decision: 'approve' })).status, 200);
   assert.equal((await admin.post(`/api/admin/kyc/${org.id}/decision`, { decision: 'approve' })).status, 409);
   const a3 = (await org.get('/api/host/account')).body; assert.equal(a3.tier.id, 2); assert.equal(a3.kyc.status, 'approved');
-  assert.equal((await org.post('/api/host/events', T.eventBody({ tiers: [tooBig], refund: { enabled: true, cutoffHours: 12 } }))).status, 201, 'Verified organisers get higher limits');
+  assert.equal((await org.post('/api/host/events', T.eventBody({ tiers: [tooBig], refund: { enabled: true, cutoffHours: 24 } }))).status, 201, 'Verified organisers get higher limits');
   const o2 = await T.signup('Kyc Two');
   await kycPost(o2, { legalName: 'Second Person Name' });
   assert.equal((await admin.post(`/api/admin/kyc/${o2.id}/decision`, { decision: 'reject' })).status, 400);

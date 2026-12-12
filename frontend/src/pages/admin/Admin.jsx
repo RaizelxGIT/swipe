@@ -1,5 +1,5 @@
 // Platform admin console: identity reviews, payouts, organisers, refund issues. The API hides all of this from non-admins.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api.js';
 import { useAsync, useDebounced } from '../../hooks.js';
 import { Link, useParams } from '../../router.jsx';
@@ -8,7 +8,7 @@ import { useToast } from '../../toast.jsx';
 import { fmtShort, money } from '../../lib/format.js';
 import { Loading } from '../../components/ui.jsx';
 
-const TABS = ['kyc', 'payouts', 'organisers', 'refunds'];
+const TABS = ['kyc', 'payouts', 'organisers', 'refunds', 'email'];
 const ACTION_LABEL = { turn_left: 'Turned head left', turn_right: 'Turned head right', blink: 'Blinked', open_mouth: 'Opened mouth' };
 
 export default function Admin() {
@@ -27,8 +27,9 @@ export default function Admin() {
         <Link to="/admin/payouts" className={tab === 'payouts' ? 'on' : ''}>Payouts{badge(ov.payoutRequests)}</Link>
         <Link to="/admin/organisers" className={tab === 'organisers' ? 'on' : ''}>Organisers</Link>
         <Link to="/admin/refunds" className={tab === 'refunds' ? 'on' : ''}>Refund issues{badge(ov.refundsNeedingAttention)}</Link>
+        <Link to="/admin/email" className={tab === 'email' ? 'on' : ''}>Email users</Link>
       </div>
-      {tab === 'kyc' ? <KycTab onChange={reload} /> : tab === 'payouts' ? <PayoutsTab onChange={reload} /> : tab === 'organisers' ? <OrganisersTab /> : <RefundsTab onChange={reload} />}
+      {tab === 'kyc' ? <KycTab onChange={reload} /> : tab === 'payouts' ? <PayoutsTab onChange={reload} /> : tab === 'organisers' ? <OrganisersTab /> : tab === 'email' ? <EmailTab /> : <RefundsTab onChange={reload} />}
     </>
   );
 }
@@ -183,5 +184,85 @@ function RefundsTab({ onChange }) {
       <h2 style={{ margin: '24px 0 12px' }}>Payments that arrived after an event sold out or was cancelled</h2>
       {d.ordersNeedingRefund.length ? <><div className="tablewrap"><table><tbody>{d.ordersNeedingRefund.map(o => <tr key={o.ref}><td>{o.gateway}</td><td className="code">{o.ref}</td><td>{money(o.amount)}</td><td>{o.email}</td><td><div className="inline">{noteBox(o.ref)}<button className="btn small ghost" type="button" onClick={() => done(`/api/admin/orders/${encodeURIComponent(o.ref)}/refunded`, o.ref, 'Marked as refunded')}>Mark refunded</button></div></td></tr>)}</tbody></table></div><p className="note" style={{ marginTop: 8 }}>Refund these from the gateway’s dashboard using the order reference, then mark them refunded.</p></> : <p className="note">None.</p>}
     </>
+  );
+}
+
+/* ---------- email everyone ---------- */
+function EmailTab() {
+  const toast = useToast();
+  const { tierName } = useSession();
+  const { data: setup, reload } = useAsync(() => api('/api/admin/email/setup'), []);
+  const [f, setF] = useState({ subject: '', body: '', scope: 'all', tiers: [], serviceNotice: false });
+  const [prev, setPrev] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const bodyRef = useRef(null);
+  // follow a send in progress
+  useEffect(() => {
+    if (!setup || !setup.history.some(h => h.status === 'sending')) return undefined;
+    const t = setInterval(reload, 3000);
+    return () => clearInterval(t);
+  }, [setup]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!setup) return <Loading />;
+  const payload = () => ({ subject: f.subject, body: f.body, audience: { scope: f.scope, tiers: f.tiers }, serviceNotice: f.serviceNotice });
+  const edit = patch => { setF(x => ({ ...x, ...patch })); setPrev(null); setConfirm(false); setErr(''); };
+  const insert = name => {
+    const el = bodyRef.current, tag = `{{${name}}}`;
+    const a = el ? el.selectionStart : f.body.length, b = el ? el.selectionEnd : f.body.length;
+    edit({ body: f.body.slice(0, a) + tag + f.body.slice(b) });
+    setTimeout(() => { if (el) { el.focus(); el.setSelectionRange(a + tag.length, a + tag.length); } }, 0);
+  };
+  const run = async (kind, fn) => { setErr(''); setBusy(kind); try { await fn(); } catch (e) { setErr(e.message); } setBusy(''); };
+  const preview = () => run('preview', async () => { setPrev(await api('/api/admin/email/preview', { method: 'POST', body: payload() })); setConfirm(false); });
+  const test = () => run('test', async () => { const r = await api('/api/admin/email/test', { method: 'POST', body: payload() }); toast(`Test sent to ${r.to}`); });
+  const send = () => run('send', async () => {
+    const r = await api('/api/admin/email/send', { method: 'POST', body: { ...payload(), expectCount: prev.count } });
+    toast(`Sending to ${r.total} ${r.total === 1 ? 'person' : 'people'}…`); setPrev(null); setConfirm(false); setF(x => ({ ...x, subject: '', body: '' })); reload();
+  });
+  const toggleTier = n => edit({ tiers: f.tiers.includes(n) ? f.tiers.filter(x => x !== n) : [...f.tiers, n] });
+  const ready = f.subject.trim().length >= 3 && f.body.trim().length >= 5;
+  return (
+    <div className="stack" style={{ maxWidth: 760 }}>
+      {setup.enabled ? null : <div className="banner bad">Email isn’t set up on this server (RESEND_API_KEY and MAIL_FROM). You can preview, but nothing will be sent.</div>}
+      <div className="panel">
+        <h2>Write a message</h2>
+        <label>Subject<input maxLength={120} value={f.subject} onChange={e => edit({ subject: e.target.value })} placeholder="e.g. {{first_name}}, new limits for {{tier}} organisers" /></label>
+        <label>Message<textarea ref={bodyRef} style={{ minHeight: 180 }} maxLength={5000} value={f.body} onChange={e => edit({ body: e.target.value })} placeholder={'Hi {{first_name}},\n\nYou are a {{tier}} organiser, so you can sell {{tickets_per_event}} tickets per event.'} /></label>
+        <div><p className="hint" style={{ marginBottom: 8 }}>Tap to add personal details. Each person gets their own values.</p>
+          <div className="chips">{setup.variables.map(v => <button key={v.name} type="button" className="varchip" title={`${v.label}, e.g. ${v.example}`} onClick={() => insert(v.name)}>{`{{${v.name}}}`}</button>)}</div></div>
+      </div>
+      <div className="panel">
+        <h2>Who gets it</h2>
+        <label>People<select value={f.scope} onChange={e => edit({ scope: e.target.value })}><option value="all">Everyone with an account</option><option value="organisers">Organisers (created at least one event)</option><option value="buyers">Ticket buyers (bought at least one ticket)</option></select></label>
+        <div><p className="hint" style={{ marginBottom: 8 }}>Only these organiser tiers {f.tiers.length ? '' : '(none picked = all tiers)'}</p>
+          <div className="chips">{[1, 2, 3, 4, 5].map(n => <button key={n} type="button" className={`chip ${f.tiers.includes(n) ? 'on' : ''}`} onClick={() => toggleTier(n)}>{n} · {tierName(n)}</button>)}</div></div>
+        <label className="checkrow"><input type="checkbox" checked={f.serviceNotice} onChange={e => edit({ serviceNotice: e.target.checked })} /> <span>This is a service notice (send even to people who unsubscribed from announcements). Use it only for things people must know.</span></label>
+        <p className="note">Announcements go to accounts only, not to guests who bought a ticket without signing up. They include an unsubscribe link.</p>
+      </div>
+      <p className="err" role="alert">{err}</p>
+      <div className="actions">
+        <button className="btn" type="button" disabled={!ready || !!busy} onClick={preview}>{busy === 'preview' ? 'Checking…' : 'Preview and count'}</button>
+        <button className="btn ghost" type="button" disabled={!ready || !!busy} onClick={test}>{busy === 'test' ? 'Sending…' : 'Send a test to me'}</button>
+      </div>
+      {prev ? (
+        <div className="panel">
+          <h2>{prev.count} {prev.count === 1 ? 'person' : 'people'} will get this</h2>
+          {prev.sample ? <><p className="note">How it looks for {prev.sample.to}:</p><div className="mailprev"><strong>{prev.sample.subject}</strong>{'\n\n'}{prev.sample.body}</div></> : null}
+          {prev.count === 0 ? <p className="note">Nobody matches. Change the audience.</p> : (
+            <>
+              <label className="checkrow"><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} /> <span>I’ve checked the preview and want to email {prev.count} {prev.count === 1 ? 'person' : 'people'}. This can’t be undone.</span></label>
+              <div className="actions"><button className="btn danger" type="button" disabled={!confirm || !!busy || !setup.enabled} onClick={send}>{busy === 'send' ? 'Starting…' : `Send to ${prev.count}`}</button></div>
+            </>
+          )}
+        </div>
+      ) : null}
+      <div className="panel">
+        <h2>Recent sends</h2>
+        {setup.history.length ? <div className="tablewrap"><table><thead><tr><th>When</th><th>Subject</th><th>Status</th><th>Delivered</th></tr></thead><tbody>
+          {setup.history.map(h => <tr key={h.id}><td>{fmtShort(h.createdAt)}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}>{h.subject}{h.serviceNotice ? <> <span className="pill warn">service</span></> : null}</td><td><span className={`pill ${h.status === 'done' ? 'ok' : h.status === 'sending' ? 'warn' : 'bad'}`}>{h.status}</span></td><td>{h.sent} of {h.total}{h.failed ? <> · <span className="note">{h.failed} failed</span></> : null}</td></tr>)}
+        </tbody></table></div> : <p className="note">Nothing sent yet.</p>}
+      </div>
+    </div>
   );
 }

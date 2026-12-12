@@ -6,7 +6,8 @@ const { refundDeadline } = require('./ledger');
 
 const STALE_MS = 5 * 60000;
 
-function createRefunds({ cols, gateways, core }) {
+function createRefunds({ cols, gateways, core, notify }) {
+  const note = (name, ...args) => { if (notify && notify[name]) notify[name](...args); };
   const P = core.P;
   const loadTicketContext = async ticket => {
     const [order, event] = await Promise.all([cols.orders.findOne({ ref: ticket.orderRef }, P), cols.events.findOne({ id: ticket.eventId }, P)]);
@@ -16,7 +17,7 @@ function createRefunds({ cols, gateways, core }) {
   // Can this ticket be refunded by its buyer right now, and for how much?
   function eligibility({ ticket, event, order, now = new Date() }) {
     const unitKobo = order ? order.unitPrice * 100 : 0;
-    const bd = order ? refundBreakdown({ unitKobo, orderAmountKobo: order.amountKobo, orderFeeKobo: order.feeKobo, mode: 'buyer' }) : { refundKobo: 0, feeKobo: 0 };
+    const bd = order ? refundBreakdown({ unitKobo, orderAmountKobo: order.amountKobo, orderFeeKobo: order.feeKobo, orderCustomerFeeKobo: order.customerFeeKobo, mode: 'buyer' }) : { refundKobo: 0, feeKobo: 0 };
     const out = { ok: false, reason: '', message: '', deadline: null, unitKobo, refundKobo: bd.refundKobo, feeKobo: bd.feeKobo };
     const no = (reason, message) => ({ ...out, reason, message });
     if (ticket.refundState === 'refunded') return no('already_refunded', 'This ticket has already been refunded.');
@@ -34,7 +35,7 @@ function createRefunds({ cols, gateways, core }) {
     await cols.tickets.updateOne({ code: ticket.code }, { $set: { refundState: 'refunded', refundedAt: now } });
     await cols.tiers.updateOne({ id: ticket.tierId }, { $inc: { sold: -1 } });
     try {
-      await cols.refunds.insertOne({ id: rid(8), ref: 'RF-' + ticket.code, code: ticket.code, orderRef: order.ref, eventId: ticket.eventId, hostId: ticket.hostId, tierId: ticket.tierId, mode, unitKobo: order.unitPrice * 100, refundKobo: bd.refundKobo, feeKobo: bd.feeKobo, status: bd.status, createdAt: now });
+      await cols.refunds.insertOne({ id: rid(8), ref: 'RF-' + ticket.code, code: ticket.code, orderRef: order.ref, eventId: ticket.eventId, hostId: ticket.hostId, tierId: ticket.tierId, mode, unitKobo: order.unitPrice * 100, refundKobo: bd.refundKobo, ticketKobo: bd.ticketKobo, customerFeeKobo: bd.customerFeeKobo || 0, feeKobo: bd.feeKobo, status: bd.status, createdAt: now });
     } catch (e) { if (!e || e.code !== 11000) throw e; }
     if (order.unitPrice > 0) await core.ledgerAdd({ key: `refund:${ticket.code}`, hostId: ticket.hostId, eventId: ticket.eventId, orderRef: order.ref, type: 'refund', amountKobo: -bd.refundKobo });
   }
@@ -54,7 +55,7 @@ function createRefunds({ cols, gateways, core }) {
     if (mode === 'buyer' && !resume) filter.usedAt = null;
     const locked = await cols.tickets.findOneAndUpdate(filter, { $set: { refundState: 'refunding', refundingAt: new Date(), refundMode: mode } }, { returnDocument: 'before', ...P });
     if (!locked) throw new HttpError(409, 'This ticket can no longer be refunded.', { reason: 'already_refunded' });
-    const bd = refundBreakdown({ unitKobo: order.unitPrice * 100, orderAmountKobo: order.amountKobo, orderFeeKobo: order.feeKobo, mode });
+    const bd = refundBreakdown({ unitKobo: order.unitPrice * 100, orderAmountKobo: order.amountKobo, orderFeeKobo: order.feeKobo, orderCustomerFeeKobo: order.customerFeeKobo, mode });
     bd.status = 'processed';
     try {
       if (bd.refundKobo > 0) {
@@ -73,6 +74,8 @@ function createRefunds({ cols, gateways, core }) {
       throw e;
     }
     await finishRefund(ticket, order, mode, bd);
+    // A buyer who cancels gets a receipt. When the organiser cancels the event, buyers get one summary email instead (see cancelEvent).
+    if (mode === 'buyer') note('refundIssued', { ticket, order, event, bd, status: bd.status });
     return { code, refundKobo: bd.refundKobo, feeKobo: bd.feeKobo, status: bd.status };
   }
 
@@ -80,14 +83,15 @@ function createRefunds({ cols, gateways, core }) {
   async function previewCancel(event) {
     const [tickets, orders] = await Promise.all([cols.tickets.find({ eventId: event.id, refundState: null }, P).toArray(), cols.orders.find({ eventId: event.id, status: 'paid' }, P).toArray()]);
     const byRef = Object.fromEntries(orders.map(o => [o.ref, o]));
-    let refundKobo = 0, feeKobo = 0, paid = 0, free = 0;
+    // refundKobo = everything sent back to buyers: ticket prices + the processing fees buyers paid on top.
+    let refundKobo = 0, ticketKobo = 0, customerFeeKobo = 0, feeKobo = 0, paid = 0, free = 0;
     for (const t of tickets) {
       const o = byRef[t.orderRef];
       if (!o || o.unitPrice === 0) { free++; continue; }
-      const bd = refundBreakdown({ unitKobo: o.unitPrice * 100, orderAmountKobo: o.amountKobo, orderFeeKobo: o.feeKobo, mode: 'organizer' });
-      refundKobo += bd.refundKobo; feeKobo += bd.organizerCostKobo; paid++;
+      const bd = refundBreakdown({ unitKobo: o.unitPrice * 100, orderAmountKobo: o.amountKobo, orderFeeKobo: o.feeKobo, orderCustomerFeeKobo: o.customerFeeKobo, mode: 'organizer' });
+      refundKobo += bd.refundKobo; ticketKobo += bd.ticketKobo; customerFeeKobo += bd.customerFeeKobo; feeKobo += bd.organizerCostKobo; paid++;
     }
-    return { tickets: tickets.length, paidTickets: paid, freeTickets: free, refundKobo, feeKobo };
+    return { tickets: tickets.length, paidTickets: paid, freeTickets: free, refundKobo, ticketKobo, customerFeeKobo, feeKobo };
   }
 
   async function processCancellationRefunds(eventId) {
@@ -115,6 +119,7 @@ function createRefunds({ cols, gateways, core }) {
     if (!upd) throw new HttpError(409, 'This event is already cancelled.');
     const open = await cols.orders.find({ eventId: event.id, status: 'pending' }, P).toArray();
     for (const o of open) await core.releaseOrder(o.ref, 'expired');
+    note('eventCancelled', event, reason);
     setImmediate(() => processCancellationRefunds(event.id).catch(e => console.error('cancellation refunds failed', e.message)));
     return preview;
   }

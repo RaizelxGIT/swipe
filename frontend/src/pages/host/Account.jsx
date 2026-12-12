@@ -4,7 +4,7 @@ import { useAsync } from '../../hooks.js';
 import { Link, useNavigate } from '../../router.jsx';
 import { useSession } from '../../session.jsx';
 import { useToast } from '../../toast.jsx';
-import { fmtDate, money } from '../../lib/format.js';
+import { daysText, fmtDate, money } from '../../lib/format.js';
 import { prepImage } from '../../lib/image.js';
 import { ErrorNote, Loading } from '../../components/ui.jsx';
 import SelfieCheck from '../../components/SelfieCheck.jsx';
@@ -46,7 +46,8 @@ export default function Account() {
             <dt>Tickets per event</dt><dd>Up to {t.maxTicketsPerEvent.toLocaleString('en-NG')}</dd>
             <dt>Price per ticket</dt><dd>Up to {money(t.maxPrice)}</dd>
             <dt>Live events</dt><dd>{d.usage.liveEvents} of {t.maxLiveEvents}</dd>
-            <dt>Refunds can close</dt><dd>{t.minRefundCutoffHours === 0 ? 'Right up to the event start' : `No later than ${t.minRefundCutoffHours} hours before the event`}</dd>
+            <dt>Refund deadline you can set</dt><dd>{daysText(t.minRefundCutoffHours)} to {daysText(t.maxRefundCutoffHours)} before the event</dd>
+            <dt>Schedule events up to</dt><dd>{t.maxAdvanceText} ahead</dd>
             <dt>You get paid</dt><dd>{t.payout}</dd>
           </dl>
         </div>
@@ -56,16 +57,32 @@ export default function Account() {
             <div>{d.progress.items.map((i, k) => <div key={k} className={`check ${i.done ? 'done' : ''}`}><span className="dot">{i.done ? '✓' : ''}</span><span>{i.label}{i.target !== undefined ? <> <span className="note">({i.current} of {i.target})</span></> : null}</span></div>)}</div>
           </div>
         ) : <div className="panel"><h2>You’re at the top tier</h2><p className="note">Thanks for hosting on Swipe. Nothing is capped at this level.</p></div>}
+        <div className="panel"><h2>Emails</h2><EmailPrefs /></div>
         <div className="panel"><h2>Identity verification</h2><Kyc d={d} onDone={reload} /></div>
         <div className="panel" id="payout"><h2>Payout bank account</h2><PayoutAccount account={d.payoutAccount} onDone={reload} /></div>
         <div className="panel"><h2>All tiers</h2>
-          <div className="tablewrap" style={{ border: 0, padding: 0 }}><table className="ladder"><thead><tr><th>Tier</th><th>Tickets / event</th><th>Max price</th><th>Live events</th><th>Refunds close</th><th>Payout</th><th>How to unlock</th></tr></thead><tbody>
+          <div className="tablewrap" style={{ border: 0, padding: 0 }}><table className="ladder"><thead><tr><th>Tier</th><th>Tickets / event</th><th>Max price</th><th>Live events</th><th>Refund deadline</th><th>Schedule ahead</th><th>Payout</th><th>How to unlock</th></tr></thead><tbody>
             {d.tiers.map(x => (
-              <tr key={x.id} className={x.id === t.id ? 'cur' : ''}><td><strong>{x.id} · {x.name}</strong></td><td>{x.maxTicketsPerEvent.toLocaleString('en-NG')}</td><td>{money(x.maxPrice)}</td><td>{x.maxLiveEvents}</td><td>{x.minRefundCutoffHours === 0 ? 'Until start' : x.minRefundCutoffHours + 'h before'}</td><td style={{ whiteSpace: 'normal', minWidth: 200 }}>{x.payout}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}>{x.requires}</td></tr>
+              <tr key={x.id} className={x.id === t.id ? 'cur' : ''}><td><strong>{x.id} · {x.name}</strong></td><td>{x.maxTicketsPerEvent.toLocaleString('en-NG')}</td><td>{money(x.maxPrice)}</td><td>{x.maxLiveEvents}</td><td>{daysText(x.minRefundCutoffHours)} to {daysText(x.maxRefundCutoffHours)}</td><td>{x.maxAdvanceText}</td><td style={{ whiteSpace: 'normal', minWidth: 200 }}>{x.payout}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}>{x.requires}</td></tr>
             ))}</tbody></table></div>
         </div>
       </div>
     </>
+  );
+}
+
+// Tickets, receipts and security emails always arrive. Announcements from Swipe can be switched off.
+function EmailPrefs() {
+  const toast = useToast();
+  const { me } = useSession();
+  const { data, reload } = useAsync(() => api('/api/auth/email-prefs'), []);
+  if (!data) return <p className="note">Loading…</p>;
+  return (
+    <div className="stack">
+      <p className="note">Tickets, receipts and security emails always arrive at <strong>{me.email}</strong>{me.emailVerified ? '' : ' (not confirmed yet)'}.</p>
+      {me.emailVerified ? null : <div><Link className="btn ghost small" to="/verify?next=/host/account">Confirm your email</Link></div>}
+      <label className="checkrow"><input type="checkbox" checked={data.announcements} onChange={async e => { try { await api('/api/auth/email-prefs', { method: 'POST', body: { announcements: e.target.checked } }); toast(e.target.checked ? 'Announcements are on' : 'Announcements are off'); reload(); } catch (er) { toast(er.message); } }} /> <span>Send me announcements and tips from Swipe</span></label>
+    </div>
   );
 }
 

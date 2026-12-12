@@ -4,7 +4,7 @@ import { useAsync } from '../../hooks.js';
 import { Link, useNavigate, useParams } from '../../router.jsx';
 import { useSession } from '../../session.jsx';
 import { useToast } from '../../toast.jsx';
-import { cutoffLabel, money, toInput } from '../../lib/format.js';
+import { daysText, fmtDate, money, toInput } from '../../lib/format.js';
 import { prepImage } from '../../lib/image.js';
 import { ErrorNote, Loading } from '../../components/ui.jsx';
 
@@ -14,28 +14,45 @@ const newRow = (name = '') => ({ key: ++rowId, name, price: '', capacity: '' });
 export default function EventForm() {
   const { id } = useParams();
   const { refreshMe } = useSession();
-  const { data, error, loading } = useAsync(async () => { const [ev] = await Promise.all([id ? api('/api/host/events/' + encodeURIComponent(id)) : null, refreshMe()]); return { ev }; }, [id]);
+  const { data, error, loading } = useAsync(async () => { const [ev, limits] = await Promise.all([id ? api('/api/host/events/' + encodeURIComponent(id)) : null, api('/api/host/event-limits'), refreshMe()]); return { ev, limits }; }, [id]);
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorNote error={error} />;
-  return <Form ev={data.ev} />;
+  return <Form ev={data.ev} limits={data.limits} />;
 }
 
-function Form({ ev }) {
+// "2026-12-20T19:00" (Lagos wall clock, what the date picker gives us) -> a real moment in time
+const lagos = v => (v ? new Date(v + ':00+01:00') : null);
+
+function Form({ ev, limits }) {
   const { me, cfg } = useSession();
   const toast = useToast();
   const navigate = useNavigate();
   const tier = cfg.tiers[me.tier - 1] || cfg.tiers[0];
-  const allowed = cfg.refundCutoffOptions.filter(h => h >= tier.minRefundCutoffHours);
-  const initialRefund = ev ? (ev.refund && ev.refund.enabled ? String(ev.refund.cutoffHours) : 'none') : String(allowed.includes(48) ? 48 : allowed[0]);
+  const { minHours, maxHours } = limits.refund;
+  const oldHours = ev && ev.refund && ev.refund.enabled ? ev.refund.cutoffHours : null;
+  const startDays = oldHours !== null ? oldHours % 24 === 0 : true;
+  const defaultHours = Math.min(maxHours, Math.max(minHours, 48));
   const [f, setF] = useState({
     title: ev ? ev.title : '', category: ev ? ev.category : cfg.categories[0]?.id || 'other', description: ev ? ev.description : '',
-    startsAt: ev ? toInput(ev.startsAt) : '', endsAt: ev ? toInput(ev.endsAt) : '', venue: ev ? ev.venue : '', city: ev ? ev.city : '', address: ev ? ev.address : '', refund: initialRefund
+    startsAt: ev ? toInput(ev.startsAt) : '', endsAt: ev ? toInput(ev.endsAt) : '', venue: ev ? ev.venue : '', city: ev ? ev.city : '', address: ev ? ev.address : '',
+    refundOn: ev ? !!(ev.refund && ev.refund.enabled) : true, refundUnit: startDays ? 'days' : 'hours', refundVal: String(startDays ? (oldHours ?? defaultHours) / 24 : oldHours)
   });
   const [image, setImage] = useState({ id: ev ? ev.imageId : null, url: ev ? ev.imageUrl : null, busy: false });
   const [rows, setRows] = useState([newRow('Basic')]);
   const [err, setErr] = useState({ message: '', upgrade: false });
   const [busy, setBusy] = useState(false);
   const set = k => e => setF({ ...f, [k]: e.target.value });
+
+  // ----- checks that mirror the server, so people see the problem before they submit -----
+  const lo = toInput(limits.minStartsAt), hi = toInput(limits.maxStartsAt);
+  const start = lagos(f.startsAt), end = lagos(f.endsAt);
+  const startChanged = !ev || f.startsAt !== toInput(ev.startsAt);
+  const startErr = !f.startsAt || !startChanged ? '' : start <= new Date() ? 'That time has already passed. Pick a date and time in the future.' : start > new Date(limits.maxStartsAt) ? `${tier.name} organisers can schedule events up to ${tier.maxAdvanceText} ahead (latest: ${fmtDate(limits.maxStartsAt)}).` : '';
+  const endErr = f.endsAt && start && end <= start ? 'The end must be after the start.' : '';
+  const hours = f.refundOn ? Math.round(Number(f.refundVal) * (f.refundUnit === 'days' ? 24 : 1)) : null;
+  const refundErr = !f.refundOn ? '' : !Number.isFinite(hours) || f.refundVal === '' ? 'Enter how long before the event refunds should close.' : hours === oldHours ? '' : hours < minHours ? `Refunds must close at least ${daysText(minHours)} before the event.` : hours > maxHours ? `${tier.name} organisers can close refunds up to ${daysText(maxHours)} before the event. Move up a tier for longer.` : '';
+  const deadline = f.refundOn && !refundErr && start && !Number.isNaN(start.getTime()) ? new Date(start.getTime() - hours * 3600000) : null;
+  const blocked = !!(startErr || endErr || refundErr);
   useEffect(() => { document.title = (ev ? 'Edit event' : 'Create an event') + ' | Swipe'; }, [ev]);
 
   async function onFile(e) {
@@ -49,9 +66,10 @@ function Form({ ev }) {
 
   async function submit(e) {
     e.preventDefault();
+    if (blocked) { setErr({ message: startErr || endErr || refundErr, upgrade: false }); return; }
     const publish = e.nativeEvent.submitter?.dataset.publish ?? (ev ? 'keep' : '1');
     setErr({ message: '', upgrade: false }); setBusy(true);
-    const body = { title: f.title, category: f.category, description: f.description, venue: f.venue, city: f.city, address: f.address, startsAt: f.startsAt, endsAt: f.endsAt || undefined, imageId: image.id, refund: f.refund === 'none' ? { enabled: false } : { enabled: true, cutoffHours: Number(f.refund) } };
+    const body = { title: f.title, category: f.category, description: f.description, venue: f.venue, city: f.city, address: f.address, startsAt: f.startsAt, endsAt: f.endsAt || undefined, imageId: image.id, refund: f.refundOn ? { enabled: true, cutoffHours: hours } : { enabled: false } };
     try {
       if (ev) { await api('/api/host/events/' + encodeURIComponent(ev.id), { method: 'PUT', body }); toast('Saved'); navigate('/host/' + ev.id); }
       else {
@@ -87,19 +105,25 @@ function Form({ ev }) {
           {image.url ? <div><button className="btn ghost small" type="button" id="rmimg" onClick={() => setImage({ id: null, url: null, busy: false })}>Remove image</button></div> : null}
         </div>
         <div className="panel"><h2>When and where</h2>
-          <div className="two"><label>Starts<input name="startsAt" type="datetime-local" required value={f.startsAt} onChange={set('startsAt')} /></label><label>Ends <small>optional</small><input name="endsAt" type="datetime-local" value={f.endsAt} onChange={set('endsAt')} /></label></div>
-          <p className="note">Times are Lagos time (WAT).</p>
+          <div className="two"><label>Starts<input name="startsAt" type="datetime-local" required min={startChanged ? lo : undefined} max={hi} value={f.startsAt} onChange={set('startsAt')} aria-invalid={!!startErr} /></label><label>Ends <small>optional</small><input name="endsAt" type="datetime-local" min={f.startsAt || lo} value={f.endsAt} onChange={set('endsAt')} aria-invalid={!!endErr} /></label></div>
+          {startErr || endErr ? <p className="hint bad" role="alert">{startErr || endErr}</p> : <p className="note">Times are Lagos time (WAT). {tier.name} organisers can schedule up to {tier.maxAdvanceText} ahead.</p>}
           <label>Venue<input name="venue" required maxLength={120} value={f.venue} onChange={set('venue')} placeholder="e.g. Wave Resort" /></label>
           <div className="two"><label>City<input name="city" list="cities" required maxLength={40} autoComplete="off" value={f.city} onChange={set('city')} placeholder="e.g. Lagos" /></label><label>Street address <small>optional</small><input name="address" maxLength={160} value={f.address} onChange={set('address')} /></label></div>
           <datalist id="cities">{cfg.cities.map(c => <option key={c} value={c} />)}</datalist>
         </div>
         <div className="panel"><h2>Refunds</h2>
-          <p className="note">Let buyers cancel and get their money back until a cut-off you choose. We treat the payment processing fee (about 1.5% on card payments, plus ₦100 on Paystack) as non-refundable, so it is deducted from refunds buyers ask for. If <em>you</em> cancel the event, every buyer is refunded in full and you cover the fees.</p>
-          <label>Refund policy<select name="refund" value={f.refund} onChange={set('refund')}>
-            <option value="none">No refunds</option>
-            {cfg.refundCutoffOptions.map(h => <option key={h} value={String(h)} disabled={h < tier.minRefundCutoffHours}>Refundable {cutoffLabel(h)}</option>)}
-          </select></label>
-          <p className="note">{tier.name} organisers must close refunds at least {tier.minRefundCutoffHours} hours before the event{tier.id < 5 ? '. Move up a tier to allow later refunds' : ''}.{ev ? ' If tickets are already sold you can extend the window but not shorten it.' : ''}</p>
+          <p className="note">Let buyers cancel and get the <strong>ticket price</strong> back until a deadline you choose. The payment processing fee a buyer paid is never refunded to them. If <em>you</em> cancel the event, every buyer gets everything back, including the processing fee, and you cover that fee.</p>
+          <label>Refund policy<select name="refundOn" value={f.refundOn ? 'yes' : 'no'} onChange={e => setF({ ...f, refundOn: e.target.value === 'yes' })}><option value="yes">Refunds allowed until a deadline</option><option value="no">No refunds</option></select></label>
+          {f.refundOn ? (
+            <>
+              <label>Refunds close <small>before the event starts</small>
+                <div className="unitrow"><input name="refundVal" type="number" inputMode="numeric" min="1" step="1" value={f.refundVal} onChange={set('refundVal')} aria-invalid={!!refundErr} /><select aria-label="Unit" value={f.refundUnit} onChange={e => setF({ ...f, refundUnit: e.target.value })}><option value="days">days</option><option value="hours">hours</option></select></div>
+              </label>
+              <div className="chips">{[minHours, 48, 72, 7 * 24, 14 * 24, 30 * 24, maxHours].filter((h, i, a) => h >= minHours && h <= maxHours && a.indexOf(h) === i).map(h => <button key={h} type="button" className={`chip ${hours === h ? 'on' : ''}`} onClick={() => setF({ ...f, refundUnit: h % 24 === 0 ? 'days' : 'hours', refundVal: String(h % 24 === 0 ? h / 24 : h) })}>{daysText(h)}</button>)}</div>
+              {refundErr ? <p className="hint bad" role="alert">{refundErr}</p> : deadline ? <p className="hint">Refunds will close on <strong>{fmtDate(deadline)}</strong>.</p> : <p className="hint">Pick the start time to see the exact deadline.</p>}
+            </>
+          ) : null}
+          <p className="note">{tier.name} organisers can set a deadline from {daysText(minHours)} up to {daysText(maxHours)} before the event{tier.id < 5 ? '. Move up a tier for a longer range' : ''}.{ev ? ' If tickets are already sold you can extend the window but not shorten it.' : ''}</p>
         </div>
         {ev ? (
           <div className="panel"><h2>Tickets</h2><p className="note">Add, price or remove ticket types in the <Link to={`/host/${ev.id}/tickets`}>Ticket types</Link> tab.</p></div>
@@ -123,7 +147,7 @@ function Form({ ev }) {
         )}
         <p className="err" id="err" role="alert">{err.message}{err.upgrade ? <> <Link to="/host/account">Unlock higher limits</Link></> : null}</p>
         <div className="actions">
-          {ev ? <button className="btn" type="submit" data-publish="keep" disabled={busy}>Save changes</button> : <><button className="btn" type="submit" data-publish="1" disabled={busy}>Publish event</button><button className="btn ghost" type="submit" data-publish="0" disabled={busy}>Save as draft</button></>}
+          {ev ? <button className="btn" type="submit" data-publish="keep" disabled={busy || blocked}>Save changes</button> : <><button className="btn" type="submit" data-publish="1" disabled={busy || blocked}>Publish event</button><button className="btn ghost" type="submit" data-publish="0" disabled={busy || blocked}>Save as draft</button></>}
           {ev ? <button className="btn danger" type="button" id="del" onClick={remove}>Delete event</button> : null}
         </div>
       </form>

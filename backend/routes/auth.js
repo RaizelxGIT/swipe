@@ -11,6 +11,15 @@ module.exports = function authRoutes(app) {
     ctx.setCookie(app.cookieName(ctx.secure), token, { maxAge });
   }
 
+  // Emails a fresh one-time code. { wait } when one was sent a moment ago. Never reveals whether an account exists.
+  async function sendCode({ email, name, userId, purpose }) {
+    const r = await app.otp.issue({ email, purpose, userId });
+    if (r.wait) return { wait: r.wait };
+    await app.notify.otp({ email, name, code: r.code, purpose, minutes: r.ttlMinutes });
+    return { sent: true };
+  }
+  const mailReady = () => { if (!app.mailer.enabled && app.config.isProd) throw new HttpError(503, 'Email isn’t set up on this server yet, so we can’t send codes.'); };
+
   router.get('/api/auth/me', ctx => ({ user: ctx.user }));
 
   router.post('/api/auth/signup', async ctx => {
@@ -19,10 +28,11 @@ module.exports = function authRoutes(app) {
     const email = emailOf(ctx.body.email);
     const password = checkPassword(ctx.body.password, email);
     if (await cols.users.findOne({ email }, P)) throw new HttpError(409, 'An account with this email already exists. Log in instead.');
-    const user = { id: rid(8), name, email, passwordHash: await hashPassword(password), googleId: null, tier: 1, role: 'user', emailVerified: false, createdAt: new Date(), lastLoginAt: new Date() };
+    const user = { id: rid(8), name, email, passwordHash: await hashPassword(password), googleId: null, tier: 1, role: 'user', emailVerified: false, marketingOptOut: false, createdAt: new Date(), lastLoginAt: new Date() };
     try { await cols.users.insertOne({ ...user }); }
     catch (e) { if (e && e.code === 11000) throw new HttpError(409, 'An account with this email already exists. Log in instead.'); throw e; }
     await startSession(ctx, user.id);
+    app.notify.safe('signup code', () => sendCode({ email, name, userId: user.id, purpose: 'verify' })); // the page then asks for the code; "Resend" is there if this fails
     ctx.json(201, { user: core.publicUser(user) });
   });
 
@@ -58,7 +68,7 @@ module.exports = function authRoutes(app) {
         await cols.users.updateOne({ id: user.id }, { $set: patch });
       }
       else {
-        user = { id: rid(8), name: str(g.name, { min: 1, max: 60, name: 'Name' }), email: g.email, passwordHash: null, googleId: g.sub, tier: 1, role: 'user', emailVerified: true, createdAt: new Date(), lastLoginAt: new Date() };
+        user = { id: rid(8), name: str(g.name, { min: 1, max: 60, name: 'Name' }), email: g.email, passwordHash: null, googleId: g.sub, tier: 1, role: 'user', emailVerified: true, marketingOptOut: false, createdAt: new Date(), lastLoginAt: new Date() };
         try { await cols.users.insertOne({ ...user }); }
         catch (e) { if (e && e.code === 11000) user = await cols.users.findOne({ email: g.email }, P); else throw e; }
       }
@@ -71,6 +81,76 @@ module.exports = function authRoutes(app) {
     await startSession(ctx, user.id);
     return { user: core.publicUser(user) };
   });
+
+  /* ----- verify your email with a one-time code ----- */
+  router.post('/api/auth/verify-email/send', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    limit(ctx, 'verify-send', 6, 3600000, ctx.user.id);
+    if (ctx.user.emailVerified) return { ok: true, verified: true };
+    mailReady();
+    const r = await sendCode({ email: ctx.user.email, name: ctx.user.name, userId: ctx.user.id, purpose: 'verify' });
+    if (r.wait) throw new HttpError(429, `A code was just sent. You can ask for another in ${r.wait} seconds.`, { retryAfter: r.wait });
+    return { ok: true, sent: true };
+  });
+  router.post('/api/auth/verify-email', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    limit(ctx, 'verify-check', 20, 3600000, ctx.user.id);
+    if (ctx.user.emailVerified) return { user: ctx.user };
+    if (!(await app.otp.check({ email: ctx.user.email, purpose: 'verify', code: ctx.body.code }))) throw new HttpError(400, 'That code is wrong or has expired. Ask for a new one.');
+    await cols.users.updateOne({ id: ctx.user.id }, { $set: { emailVerified: true } });
+    return { user: { ...ctx.user, emailVerified: true } };
+  });
+
+  /* ----- forgot password: code by email, then a new password ----- */
+  router.post('/api/auth/forgot', async ctx => {
+    limit(ctx, 'forgot-ip', 10, 3600000);
+    const email = emailOf(ctx.body.email);
+    limit(ctx, 'forgot-acct', 4, 3600000, email);
+    mailReady();
+    const user = await cols.users.findOne({ email }, P);
+    // Same answer whether or not the account exists, and the email goes out after we reply.
+    if (user) app.notify.safe('reset code', () => sendCode({ email, name: user.name, userId: user.id, purpose: 'reset' }));
+    return { ok: true };
+  });
+  router.post('/api/auth/reset', async ctx => {
+    limit(ctx, 'reset-ip', 15, 900000);
+    const email = emailOf(ctx.body.email);
+    const password = checkPassword(ctx.body.password, email); // checked first so a weak password doesn't burn the code
+    const bad = () => new HttpError(400, 'That code is wrong or has expired. Ask for a new one.');
+    if (!(await app.otp.check({ email, purpose: 'reset', code: ctx.body.code }))) throw bad();
+    const user = await cols.users.findOne({ email }, P);
+    if (!user) throw bad();
+    // They just proved they control this mailbox: that also settles email verification. Every old session is ended.
+    await cols.users.updateOne({ id: user.id }, { $set: { passwordHash: await hashPassword(password), emailVerified: true, lastLoginAt: new Date() } });
+    await cols.sessions.deleteMany({ userId: user.id });
+    limiter.clear(`login-acct:${email}`);
+    await startSession(ctx, user.id);
+    app.notify.passwordChanged(user.id);
+    return { user: core.publicUser({ ...user, emailVerified: true }) };
+  });
+
+  /* ----- announcement emails: opt out / back in ----- */
+  router.get('/api/auth/email-prefs', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    const u = await cols.users.findOne({ id: ctx.user.id }, P);
+    return { announcements: !u.marketingOptOut };
+  });
+  router.post('/api/auth/email-prefs', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    await cols.users.updateOne({ id: ctx.user.id }, { $set: { marketingOptOut: ctx.body.announcements === false } });
+    return { announcements: ctx.body.announcements !== false };
+  });
+  // The link at the bottom of every announcement (also used by mail apps' one-click unsubscribe, which POSTs).
+  const unsub = async ctx => {
+    limit(ctx, 'unsub', 30, 600000);
+    const u = String(ctx.query.u || ''), t = String(ctx.query.t || '');
+    const ok = /^[a-f0-9]{8,40}$/.test(u) && app.broadcasts.validUnsub(u, t);
+    if (ok) await cols.users.updateOne({ id: u }, { $set: { marketingOptOut: true } });
+    const site = app.origin(ctx);
+    ctx.html(ok ? 200 : 400, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Swipe</title><body style="font-family:sans-serif"><h1>${ok ? 'You’re unsubscribed' : 'This link isn’t valid'}</h1><p>${ok ? 'You won’t get announcement emails from Swipe any more. Tickets, receipts and security emails still arrive. You can switch announcements back on in your account.' : 'Open the unsubscribe link from the email again.'}</p><p><a href="${site}/">Back to Swipe</a></p></body>`);
+  };
+  router.get('/api/unsubscribe', { auth: false }, unsub);
+  router.post('/api/unsubscribe', { auth: false, csrf: false }, unsub);
 
   router.post('/api/auth/logout', async ctx => {
     const token = app.tokenFrom(ctx.req);
