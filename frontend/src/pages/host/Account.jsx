@@ -9,12 +9,11 @@ import { prepImage } from '../../lib/image.js';
 import { ErrorNote, Loading } from '../../components/ui.jsx';
 import SelfieCheck from '../../components/SelfieCheck.jsx';
 import Icon from '../../components/Icons.jsx';
-import { showInstall, useInstall } from '../../install.js';
+import InstallCard from '../../components/InstallCard.jsx';
 
 export default function Account() {
   const { me, setMe, logout } = useSession();
   const navigate = useNavigate();
-  const { canInstall } = useInstall();
   const toast = useToast();
   const { data: d, error, loading, reload } = useAsync(() => api('/api/host/account'), []);
   useEffect(() => {
@@ -32,7 +31,6 @@ export default function Account() {
           <span className="av" aria-hidden="true">{(me.name || me.email || '?').trim()[0].toUpperCase()}</span>
           <div className="mi"><b>{me.name}</b><span>{me.email}</span></div>
           <div className="actions" style={{ justifyContent: 'flex-end' }}>
-            {canInstall ? <button className="btn ghost small" type="button" onClick={() => showInstall(true)}>Install app</button> : null}
             <button className="btn ghost small" type="button" id="logout2" onClick={async () => { await logout(); navigate('/'); toast('Logged out'); }}>Log out</button>
           </div>
         </div>
@@ -40,6 +38,7 @@ export default function Account() {
       <Link className="back" to="/host"><Icon name="back" />Dashboard</Link>
       <div className="page-head"><div><h1 style={{ fontSize: '2rem' }}>Account & tier</h1><p>Your tier sets how much you can sell and when you get paid.</p></div><Link className="btn ghost" to="/host/money">Payouts</Link></div>
       <div className="stack" style={{ maxWidth: 860 }}>
+        <InstallCard />
         <div className="panel">
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}><span className="pill dark">Tier {t.id}</span><h2>{t.name}</h2>{d.pinned ? <span className="pill">Set by Swipe</span> : null}</div>
           <dl className="kv">

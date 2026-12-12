@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "demo": "node server.js --memory",
-    "test": "node --test test/unit.test.js test/e2e.test.js test/money.test.js test/gateways.test.js test/features.test.js",
+    "test": "node --test test/unit.test.js test/e2e.test.js test/money.test.js test/gateways.test.js test/features.test.js test/cancel-debt.test.js",
     "make-admin": "node scripts/make-admin.js",
     "dev": "node server.js --memory"
   },

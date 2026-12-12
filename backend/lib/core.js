@@ -18,6 +18,10 @@ function createCore({ cols, gateways, config, notify }) {
   async function createSession(userId) {
     const token = randomToken(32), now = new Date();
     await cols.sessions.insertOne({ tokenHash: sha256(token), userId, createdAt: now, expiresAt: new Date(now.getTime() + SESSION_MS) });
+    // At most 10 signed-in devices per account: the oldest ones are signed out (also clears expired sessions).
+    const all = await cols.sessions.find({ userId }, P).sort({ createdAt: -1 }).toArray();
+    const drop = all.filter((x, i) => i >= 10 || x.expiresAt < now).map(x => x.tokenHash);
+    if (drop.length) await cols.sessions.deleteMany({ tokenHash: { $in: drop } });
     return { token, maxAge: SESSION_MS / 1000 };
   }
   async function userFromToken(token) {

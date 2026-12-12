@@ -39,6 +39,21 @@ class Router {
   }
 }
 
+// Anything a client sends ends up in database queries and objects. Keys that start with $ (Mongo operators such as {"$ne": null}),
+// keys with dots, and __proto__/constructor/prototype (prototype pollution) are never legitimate here, so they are refused outright.
+const BAD_KEY = /^\$|\.|^(__proto__|constructor|prototype)$/;
+function assertCleanJson(v, depth = 0, seen = { n: 0 }) {
+  if (depth > 8 || ++seen.n > 2000) throw new HttpError(400, 'Invalid JSON');
+  if (Array.isArray(v)) { if (v.length > 500) throw new HttpError(400, 'Invalid JSON'); for (const x of v) assertCleanJson(x, depth + 1, seen); return; }
+  if (v && typeof v === 'object') for (const k of Object.keys(v)) { if (BAD_KEY.test(k)) throw new HttpError(400, 'Invalid JSON'); assertCleanJson(v[k], depth + 1, seen); }
+}
+// Query strings become plain strings: no repeated or odd keys.
+function cleanQuery(params) {
+  const q = Object.create(null); let n = 0;
+  for (const [k, v] of params) { if (++n > 40) throw new HttpError(400, 'Bad request'); if (!BAD_KEY.test(k) && k.length <= 60 && !(k in q)) q[k] = v.slice(0, 500); }
+  return q;
+}
+
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const len = Number(req.headers['content-length']);
@@ -109,7 +124,7 @@ function createHandler({ router, publicDir, trustProxy, isSecure, resolveUser, c
 
       const cookies = []; 
       const ctx = {
-        req, res, url, pathname, ip, secure, params: {}, query: Object.fromEntries(url.searchParams), body: {}, rawBody: null, user: null,
+        req, res, url, pathname, ip, secure, params: {}, query: cleanQuery(url.searchParams), body: {}, rawBody: null, user: null,
         setCookie: (name, value, o = {}) => cookies.push(serializeCookie(name, value, { secure: secure || sameSite === 'None', sameSite, ...o })),
         json(status, data, headers = {}) { send(req, res, status, JSON.stringify(data), { 'Content-Type': 'application/json; charset=utf-8', ...headers }); },
         html(status, body) { send(req, res, status, body, { 'Content-Type': 'text/html; charset=utf-8' }); },
@@ -145,10 +160,13 @@ function createHandler({ router, publicDir, trustProxy, isSecure, resolveUser, c
           if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'Send JSON');
           let parsed; try { parsed = JSON.parse(buf.toString('utf8')); } catch { throw new HttpError(400, 'Invalid JSON'); }
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new HttpError(400, 'Invalid JSON');
+          assertCleanJson(parsed);
           ctx.body = parsed;
         }
       } else if (mutating) req.resume();
       if (isApi && route.opts.auth !== false) ctx.user = await resolveUser(ctx);
+      // A blanket ceiling on what one signed-in account can change per minute, on top of each route's own limits.
+      if (mutating && ctx.user) { const u = limiter.hit(`u:${ctx.user.id}`, 120 * (globalLimit / 600), 60000); if (!u.ok) throw new HttpError(429, 'Too many requests. Please slow down.', { retryAfter: u.retryAfter }); }
       for (const h of route.handlers) {
         const out = await h(ctx);
         if (res.writableEnded || res.headersSent) return;

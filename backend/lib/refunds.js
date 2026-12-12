@@ -113,6 +113,10 @@ function createRefunds({ cols, gateways, core, notify }) {
   async function cancelEvent(event, reason) {
     if (event.status === 'cancelled') throw new HttpError(409, 'This event is already cancelled.');
     if (event.endsAt < new Date()) throw new HttpError(409, 'This event has already taken place.');
+    // Once guests have been checked in the event has (partly) happened: refunding people who attended would be unfair to the organiser
+    // and easy to abuse. Swipe support handles those rare cases by hand.
+    if (event.startsAt <= new Date() && (await cols.tickets.countDocuments({ eventId: event.id, usedAt: { $ne: null } })) > 0)
+      throw new HttpError(409, 'Guests have already been checked in, so this event can no longer be cancelled here. Contact Swipe support.');
     const preview = await previewCancel(event);
     const now = new Date();
     const upd = await cols.events.findOneAndUpdate({ id: event.id, status: { $in: ['draft', 'published'] } }, { $set: { status: 'cancelled', cancelledAt: now, cancelReason: reason || '', refundsPending: true, updatedAt: now } }, { returnDocument: 'after', ...P });

@@ -54,6 +54,7 @@ Always: `NODE_ENV=production`, `DATA_KEY`, a `sk_live_` Paystack key, and a Pays
 | backend | `DATA_KEY` | 32-byte hex key that encrypts ID and bank numbers (required in production) |
 | backend | `PAYSTACK_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS` | integrations |
 | backend | `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_REPLY_TO` | email through Resend (see **Email** below) |
+| backend | `SEND_TICKET_EMAILS`, `SEND_BUYER_ALERTS` | `1` (default) or `0`. Turn the email after every ticket purchase (or refund/cancellation notices to buyers) off, e.g. on Resend's free plan |
 | backend | `PAYSTACK_PASS_FEES` | `1` when "Pass fees to customers" is on in the Paystack dashboard, so checkout shows the fee up front |
 | backend | `INTERSWITCH_MERCHANT_CODE`, `INTERSWITCH_PAY_ITEM_ID`, `INTERSWITCH_MODE` (`TEST`/`LIVE`) | Interswitch checkout. Both gateways set = buyers choose; one set = just that one |
 | backend | `INTERSWITCH_WEBHOOK_SECRET` | verifies Interswitch webhooks (recommended) |
@@ -94,6 +95,8 @@ Set `RESEND_API_KEY` and `MAIL_FROM` (an address on a domain you verified in Res
 | Alerts | password changed, refund started, event cancelled (with the buyer's total refund), identity check decision, tier change, payout sent or declined |
 | Announcements | **Admin > Email users**: write once with `{{first_name}}`, `{{tier}}`, `{{tickets_per_event}}`, `{{live_events}}` and more, pick an audience (everyone, organisers, buyers, by tier), preview, send yourself a test, then send. Sent in batches of 100. Every announcement has an unsubscribe link; "service notice" ignores unsubscribes |
 
+**Resend free plan?** It only allows about 100 emails a day, so one busy event can use it all. Set `SEND_TICKET_EMAILS=0` and buyers still get their ticket on screen, in My tickets (any device when logged in) and at their ticket link, and can save it as a picture. `SEND_BUYER_ALERTS=0` also stops refund receipts and cancellation notices to buyers. Verification codes, password resets and organiser money alerts always go out.
+
 Email never blocks a purchase or refund: failures are logged and the ticket is still issued (it is also always available in the app and at its link).
 
 ## Paying the processing fee: Paystack fee passing
@@ -103,6 +106,18 @@ Paystack's own switch does this: **Dashboard > Settings > Preferences > Transact
 - **Buyer cancels:** gets the ticket price back. The processing fee they paid is not refunded.
 - **Organiser cancels the event:** every buyer gets the ticket price **and** the processing fee back, and the organiser carries the fee.
 - With the switch off (and for Interswitch) nothing is added at checkout and the older rule applies: the buyer's refund is reduced by the non-refundable fee share.
+
+## Cancelling an event, and the debt it can leave
+
+1. The organiser sees a preview (tickets, what buyers get back, what the fees cost them) and must confirm.
+2. The event is cancelled at once (nobody can buy, edit or scan in), open checkouts are released, and every ticket is refunded in the background, retried every minute until the gateway accepts it. Buyers get the ticket price **and** the processing fee they paid. The organiser gets a summary email; each buyer gets one notice.
+3. The gateway never returns its fee, so the fees are charged to the organiser. Money from their other events is netted against it first. What is left is a **debt**: it blocks publishing new events and withdrawals.
+4. The organiser pays it from **Money** in the dashboard through Paystack or Interswitch (whole debt or part). The charge includes the gateway's fee so the full amount reaches Swipe; only what actually reaches Swipe reduces the debt. Payments are confirmed by the gateway (return page, webhook), never by what the browser says.
+5. Rules that protect Swipe: an event can't be cancelled once guests have been checked in; tickets of a cancelled event are refused at the door even before their refund lands; admins see cancelled events whose refunds are stuck.
+
+## Security notes
+
+Everything the browser sends is validated server-side; amounts are always computed on the server. On top of that: CSRF header + origin checks, strict CSP, HSTS, per-IP and per-account rate limits (plus a ceiling of 120 changes a minute per signed-in account), scrypt passwords, hashed session tokens (10 devices per account, all ended on password reset), AES-256-GCM for ID and bank details, signed webhooks with amount re-verified against the gateway, idempotent ledger entries, request bodies are checked for database operators (`$ne`), dotted keys and prototype pollution, slow/oversized requests are cut off, and the server logs rather than crashes on a forgotten promise. In production the server refuses to start without `APP_URL` (https) and a valid `DATA_KEY`. Remaining manual steps: set `TRUST_PROXY` for your host, keep `PAYSTACK_SECRET_KEY` and `DATA_KEY` out of git, turn on MongoDB backups, and keep the Paystack balance topped up so cancellation refunds can go out.
 
 ## Event rules by tier
 
@@ -135,4 +150,4 @@ The site is mobile-first: bottom tab bar, search with filters in a sheet, a date
 
 ## Tests
 
-`npm test` runs 65 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.
+`npm test` runs 79 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.

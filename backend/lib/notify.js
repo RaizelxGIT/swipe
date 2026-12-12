@@ -9,12 +9,15 @@ const { tierById } = require('./tiers');
 function createNotifier({ cols, mailer, config }) {
   const P = { projection: { _id: 0 } };
   const appUrl = (config.appUrl || 'http://localhost:5173').replace(/\/+$/, '');
+  // Free email plans are small. SEND_TICKET_EMAILS=0 stops the email after each purchase; SEND_BUYER_ALERTS=0 stops refund receipts and
+  // cancellation notices to buyers. Verification codes, password resets and organiser/money alerts are never switched off.
+  const ticketMailOn = () => config.sendTicketEmails !== false, buyerAlertsOn = () => config.sendBuyerAlerts !== false;
   const safe = (label, fn) => Promise.resolve().then(fn).catch(e => { console.error(`email "${label}" failed:`, e && e.message); return null; });
 
   /* ----- tickets after a purchase ----- */
   async function ticketsIssued(order, tickets) {
     return safe('tickets ' + order.ref, async () => {
-      if (!tickets.length) return;
+      if (!ticketMailOn() || !tickets.length) return;
       const [event, tiers] = await Promise.all([cols.events.findOne({ id: order.eventId }, P), cols.tiers.find({ eventId: order.eventId }, P).toArray()]);
       if (!event) return;
       const tierName = Object.fromEntries(tiers.map(t => [t.id, t.name]));
@@ -52,18 +55,20 @@ function createNotifier({ cols, mailer, config }) {
   const payoutDecision = (payout, { paid, reference, reason }) => toUser(payout.hostId, u => T.alerts.payoutDecision({ name: u.name, paid, amountKobo: payout.amountKobo, reference, reason, appUrl }), 'payout-decision');
 
   // Sent to whoever bought the ticket (the email on the order).
-  const refundIssued = ({ ticket, order, event, bd, status }) => safe('refund ' + ticket.code, () => mailer.send({
+  const refundIssued = ({ ticket, order, event, bd, status }) => !buyerAlertsOn() ? null : safe('refund ' + ticket.code, () => mailer.send({
     to: order.email, ...T.alerts.refundIssued({ name: order.name, event, ticketCode: ticket.code, refundKobo: bd.refundKobo, feeKeptKobo: bd.feeKobo, status, appUrl }),
     idempotencyKey: `refund-${ticket.code}`, tags: [{ name: 'type', value: 'refund' }]
   }));
 
-  const paymentNeedsRefund = order => safe('needs-refund ' + order.ref, async () => {
+  const paymentNeedsRefund = order => !buyerAlertsOn() ? null : safe('needs-refund ' + order.ref, async () => {
     const event = await cols.events.findOne({ id: order.eventId }, P);
     if (event) await mailer.send({ to: order.email, ...T.alerts.paymentNeedsRefund({ name: order.name, event, amountKobo: order.amountKobo + (order.customerFeeKobo || 0), appUrl }), idempotencyKey: `needs-refund-${order.ref}` });
   });
 
   // One email per buyer address with their total, sent when the organiser cancels (refunds then run in the background).
   const eventCancelled = (event, reason) => safe('cancelled ' + event.id, async () => {
+    if (event.hostId) await hostCancelled(event); // the organiser always gets their summary
+    if (!buyerAlertsOn()) return;
     const [tickets, orders] = await Promise.all([cols.tickets.find({ eventId: event.id }, P).toArray(), cols.orders.find({ eventId: event.id, status: 'paid' }, P).toArray()]);
     const byRef = Object.fromEntries(orders.map(o => [o.ref, o]));
     const people = new Map();
@@ -78,6 +83,20 @@ function createNotifier({ cols, mailer, config }) {
     if (messages.length) await mailer.sendBatch(messages, { idempotencyKey: `cancel-${event.id}` });
   });
 
-  return { appUrl, ticketsIssued, otp, passwordChanged, kycDecision, tierChanged, payoutDecision, refundIssued, paymentNeedsRefund, eventCancelled, safe };
+  // The organiser's summary of what the cancellation costs them (see lib/finance.js)
+  async function hostCancelled(event) {
+    const [tickets, orders] = await Promise.all([cols.tickets.find({ eventId: event.id }, P).toArray(), cols.orders.find({ eventId: event.id, status: 'paid' }, P).toArray()]);
+    const byRef = Object.fromEntries(orders.map(o => [o.ref, o]));
+    let refundKobo = 0, feeKobo = 0, n = 0;
+    for (const t of tickets) {
+      const o = byRef[t.orderRef]; if (!o || !(o.unitPrice > 0) || (t.refundState === 'refunded' && t.refundMode !== 'organizer')) continue;
+      const bd = refundBreakdown({ unitKobo: o.unitPrice * 100, orderAmountKobo: o.amountKobo, orderFeeKobo: o.feeKobo, orderCustomerFeeKobo: o.customerFeeKobo, mode: 'organizer' });
+      refundKobo += bd.refundKobo; feeKobo += bd.organizerCostKobo; n++;
+    }
+    await toUser(event.hostId, u => T.alerts.eventCancelledHost({ name: u.name, event, refundKobo, tickets: n, feeKobo, appUrl }), 'host-cancelled');
+  }
+  const debtPaid = (hostId, x) => toUser(hostId, u => T.alerts.debtPaid({ name: u.name, ...x, appUrl }), 'debt-paid');
+
+  return { appUrl, debtPaid, ticketsIssued, otp, passwordChanged, kycDecision, tierChanged, payoutDecision, refundIssued, paymentNeedsRefund, eventCancelled, safe };
 }
 module.exports = { createNotifier };

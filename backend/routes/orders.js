@@ -2,6 +2,7 @@ const { HttpError } = require('../lib/errors');
 const { str, email: emailOf, int, idLike, oneOf } = require('../lib/validate');
 const { qrDataUrl } = require('../lib/qr');
 const { refundDeadline } = require('../lib/ledger');
+const { DEBT_REF_RE } = require('../lib/finance');
 
 module.exports = function orderRoutes(app) {
   const { router, cols, core, limit, paystack, gateways, refunds } = app;
@@ -71,6 +72,15 @@ module.exports = function orderRoutes(app) {
     if (!paystack.validSignature(ctx.rawBody || Buffer.alloc(0), ctx.req.headers['x-paystack-signature'])) throw new HttpError(401, 'Bad signature');
     let evt; try { evt = JSON.parse(ctx.rawBody.toString('utf8')); } catch { throw new HttpError(400, 'Bad payload'); }
     const d = evt && evt.data;
+    // An organiser paying off what they owe after cancelling an event
+    if (evt && evt.event === 'charge.success' && d && d.status === 'success' && DEBT_REF_RE.test(String(d.reference))) {
+      try {
+        let paid = { amount: d.amount, currency: d.currency, fees: d.fees, requestedAmount: d.requested_amount };
+        if (paid.requestedAmount === undefined) { const dp = await cols.debtPayments.findOne({ ref: d.reference }, P); if (dp && dp.status !== 'paid') await app.finance.verifyAndConfirm(dp); }
+        else await app.finance.confirm(d.reference, paid);
+      } catch (e) { console.error('Webhook could not settle debt payment', d.reference, e.message); }
+      return ctx.binary(200, Buffer.alloc(0), {});
+    }
     if (evt && evt.event === 'charge.success' && d && d.status === 'success' && core.REF_RE.test(String(d.reference))) {
       try {
         let paid = { amount: d.amount, currency: d.currency, fees: d.fees, requestedAmount: d.requested_amount };
@@ -97,6 +107,11 @@ module.exports = function orderRoutes(app) {
     const form = new URLSearchParams((ctx.rawBody || Buffer.alloc(0)).toString('utf8'));
     const ref = String(form.get('txnref') || form.get('txnRef') || '');
     const site = app.origin(ctx);
+    if (DEBT_REF_RE.test(ref)) {
+      const dp = await cols.debtPayments.findOne({ ref }, P);
+      if (dp && dp.gateway === 'interswitch' && dp.status !== 'paid') { try { await app.finance.verifyAndConfirm(dp); } catch (e) { if (!(e instanceof HttpError)) console.error('Interswitch debt return could not confirm', ref, e.message); } }
+      return ctx.redirect(`${site}/host/money?reference=${encodeURIComponent(ref)}`, 303);
+    }
     if (!core.REF_RE.test(ref)) return ctx.redirect(`${site}/`, 303);
     const order = await cols.orders.findOne({ ref }, P);
     if (order && order.gateway === 'interswitch' && order.status !== 'paid') {
@@ -116,7 +131,10 @@ module.exports = function orderRoutes(app) {
     try {
       const d = evt && evt.data;
       const ref = String((d && d.merchantReference) || (evt && evt.uuid) || '');
-      if (evt && evt.event === 'TRANSACTION.COMPLETED' && core.REF_RE.test(ref)) {
+      if (evt && evt.event === 'TRANSACTION.COMPLETED' && DEBT_REF_RE.test(ref)) {
+        const dp = await cols.debtPayments.findOne({ ref }, P);
+        if (dp && dp.gateway === 'interswitch' && dp.status !== 'paid') await app.finance.verifyAndConfirm(dp);
+      } else if (evt && evt.event === 'TRANSACTION.COMPLETED' && core.REF_RE.test(ref)) {
         const order = await cols.orders.findOne({ ref }, P);
         if (order && order.gateway === 'interswitch' && order.status !== 'paid') {
           if (d && d.paymentId && !order.gatewayPaymentId) await cols.orders.updateOne({ ref }, { $set: { gatewayPaymentId: String(d.paymentId) } });

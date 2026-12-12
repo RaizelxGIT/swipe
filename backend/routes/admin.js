@@ -12,10 +12,12 @@ module.exports = function adminRoutes(app) {
   const userMap = async ids => Object.fromEntries((await cols.users.find({ id: { $in: ids } }, P).toArray()).map(u => [u.id, u]));
   const safeDecrypt = s => { try { return vault.decrypt(s); } catch { return '(unreadable: check DATA_KEY)'; } };
 
+  // Cancelled events whose buyer refunds are still not all done after half an hour (the server keeps retrying; someone should look).
+  const stuckCancellations = () => cols.events.find({ status: 'cancelled', refundsPending: true, cancelledAt: { $lt: new Date(Date.now() - 30 * 60000) } }, P).limit(50).toArray();
   router.get('/api/admin/overview', admin, async () => ({
     pendingKyc: await cols.kyc.countDocuments({ status: 'pending' }),
     payoutRequests: await cols.payouts.countDocuments({ status: 'requested' }),
-    refundsNeedingAttention: (await cols.refunds.countDocuments({ status: 'failed' })) + (await cols.refunds.countDocuments({ status: 'manual' })) + (await cols.orders.countDocuments({ status: 'refund_needed' })),
+    refundsNeedingAttention: (await cols.refunds.countDocuments({ status: 'failed' })) + (await cols.refunds.countDocuments({ status: 'manual' })) + (await cols.orders.countDocuments({ status: 'refund_needed' })) + (await stuckCancellations()).length,
     organisers: await cols.users.countDocuments({})
   }));
 
@@ -117,7 +119,9 @@ module.exports = function adminRoutes(app) {
       failedRefunds: failed.map(r => ({ ref: r.ref, orderRef: r.orderRef, gateway: gwName(orders[r.orderRef]), amount: r.refundKobo / 100, createdAt: r.createdAt })),
       // Refunds for gateways with no refund API set up here: send each from the gateway's dashboard, then mark it done.
       manualRefunds: manual.map(r => { const o = orders[r.orderRef]; return { ref: r.ref, orderRef: r.orderRef, gateway: gwName(o), paymentId: o && o.gatewayPaymentId || null, email: o && o.email || '', amount: r.refundKobo / 100, createdAt: r.createdAt }; }),
-      ordersNeedingRefund: stuck.map(o => ({ ref: o.ref, gateway: gwName(o), paymentId: o.gatewayPaymentId || null, amount: o.amountKobo / 100, email: o.email, createdAt: o.createdAt }))
+      // An order that was paid but couldn't be fulfilled: the buyer paid the ticket price plus any processing fee, and gets all of it back
+      ordersNeedingRefund: stuck.map(o => ({ ref: o.ref, gateway: gwName(o), paymentId: o.gatewayPaymentId || null, amount: (o.amountKobo + (o.customerFeeKobo || 0)) / 100, email: o.email, createdAt: o.createdAt })),
+      stuckCancellations: await Promise.all((await stuckCancellations()).map(async e => ({ eventId: e.id, title: e.title, cancelledAt: e.cancelledAt, ticketsLeft: await cols.tickets.countDocuments({ eventId: e.id, refundState: null }) })))
     };
   });
   router.post('/api/admin/refunds/:ref/done', admin, async ctx => {

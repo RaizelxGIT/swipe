@@ -20,7 +20,9 @@ module.exports = function publicRoutes(app) {
     categories: CATEGORIES, cities: CITIES,
     tiers: Object.values(TIERS).map(publicTier),
     // true when checkout adds Paystack's processing fee on top of the ticket price (see PAYSTACK_PASS_FEES)
-    paystackPassFees: !!config.paystackPassFees, emailEnabled: app.mailer.enabled || !config.isProd
+    paystackPassFees: !!config.paystackPassFees, emailEnabled: app.mailer.enabled || !config.isProd,
+    // does buying a ticket send an email? (SEND_TICKET_EMAILS) The pages only promise an email when it does.
+    ticketEmails: app.mailer.enabled && config.sendTicketEmails !== false
   }));
 
   /* ----- discovery ----- */

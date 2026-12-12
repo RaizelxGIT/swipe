@@ -141,7 +141,9 @@ test('cancelling an event: preview, confirmation, full refunds, organiser pays t
   assert.equal(await T.srv.cols.tickets.countDocuments({ orderRef: pending.body.reference }), 0);
   assert.equal((await T.srv.cols.orders.findOne({ ref: pending.body.reference })).status, 'refunded');
   assert.equal(T.log.refunds.length, n0 + 1); assert.equal(T.log.refunds.at(-1).amount, 400000);
-  const old = await T.createEvent(host);
+  const blocked = await host.post('/api/host/events', T.eventBody());
+  assert.equal(blocked.status, 402, 'an organiser who owes money from a cancellation cannot publish new events'); assert.equal(blocked.body.payUrl, '/host/money');
+  const old = await T.createEvent(host, { publish: false });
   await T.srv.cols.events.updateOne({ id: old.id }, { $set: { startsAt: new Date(Date.now() - 7200000), endsAt: new Date(Date.now() - 3600000) } });
   assert.equal((await host.get(`/api/host/events/${old.id}/cancel-preview`)).status, 409);
 });

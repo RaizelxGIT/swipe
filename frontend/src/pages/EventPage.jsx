@@ -156,7 +156,7 @@ function EventView({ e }) {
                   {fee > 0 ? <><div className="feeline"><span>Tickets</span><b>{money(total)}</b></div><div className="feeline"><span>Payment processing fee</span><b>{money(fee)}</b></div></> : null}
                   <div className="total"><span>Total</span><span id="tot">{total > 0 ? money(payTotal) : 'Free'}</span></div>
                   <button className="btn block big" id="pay" type="submit" disabled={busy || (total > 0 && !gw)}>{busy ? (total > 0 ? `Taking you to ${gw ? gw.label : 'payment'}…` : 'Please wait…') : total > 0 && !gw ? 'Payments unavailable' : label}</button>
-                  <p className="note" style={{ textAlign: 'center' }}>{total > 0 ? (gw ? `Secure payment by ${gw.label}. Your ticket appears right after and is emailed to you.${fee > 0 ? ' The processing fee is not refundable.' : ''}` : 'Online payment isn’t switched on yet.') : 'Your QR ticket appears right after and is emailed to you.'}</p>
+                  <p className="note" style={{ textAlign: 'center' }}>{total > 0 ? (gw ? `Secure payment by ${gw.label}. Your ticket appears right after${cfg.ticketEmails ? ' and is emailed to you' : ''}.${fee > 0 ? ' The processing fee is not refundable.' : ''}` : 'Online payment isn’t switched on yet.') : `Your QR ticket appears right after${cfg.ticketEmails ? ' and is emailed to you' : ''}.`}</p>
                 </div>
               </form>
             </aside>

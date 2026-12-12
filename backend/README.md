@@ -6,7 +6,7 @@ Plain Node (no web framework), MongoDB, Paystack. Only two npm dependencies: `mo
 npm install
 npm run demo        # in-memory database with demo data, http://localhost:3000
 npm run dev         # same as demo; use `npm start` with a real MONGODB_URI
-npm test            # 65 tests
+npm test            # 79 tests
 npm run make-admin -- you@example.com
 ```
 
@@ -25,6 +25,7 @@ lib/ledger.js       earnings, release rules by tier, balance
 lib/fees.js         Paystack fee estimate, fee passing, refund maths
 lib/mailer.js       Resend client (no SDK); lib/mailTemplates.js, lib/notify.js: what gets emailed
 lib/otp.js          6-digit email codes; lib/broadcast.js: admin announcements
+lib/finance.js       balance, debt, and paying the debt through the gateways
 lib/dates.js        how far ahead events may be scheduled, per tier
 lib/vault.js        AES-256-GCM for ID and bank numbers
 routes/             auth, public (discovery, images, share links), orders (checkout, tickets, webhook), host, account, admin

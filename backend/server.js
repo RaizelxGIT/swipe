@@ -25,6 +25,9 @@ function buildConfig(env) {
     // Mirrors the switch in Paystack's dashboard (Settings > Preferences > Transaction fees > "Pass fees to customers").
     // It only decides whether checkout PREVIEWS the fee; the amounts that count always come from Paystack.
     paystackPassFees: ['1', 'true', 'yes', 'on'].includes(String(env.PAYSTACK_PASS_FEES || '').toLowerCase()),
+    // Email switches (1 = on, 0 = off). Handy on Resend's free plan, which only allows a small number of emails a day.
+    sendTicketEmails: !['0', 'false', 'no', 'off'].includes(String(env.SEND_TICKET_EMAILS ?? '1').toLowerCase()),
+    sendBuyerAlerts: !['0', 'false', 'no', 'off'].includes(String(env.SEND_BUYER_ALERTS ?? '1').toLowerCase()),
     resendKey: env.RESEND_API_KEY || '',
     mailFrom: env.MAIL_FROM || '',
     mailReplyTo: env.MAIL_REPLY_TO || '',
@@ -53,7 +56,7 @@ async function start(overrides = {}) {
     if (config.memory) problems.push('MEMORY_DB must be off in production');
     if (!config.memory && !config.mongoUri) problems.push('MONGODB_URI is required');
     if (!/^https:\/\//.test(config.appUrl)) problems.push('APP_URL must be your public https:// address');
-    if (!config.dataKey) problems.push('DATA_KEY is required (32 random bytes as hex). Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"');
+    if (!(/^[a-f0-9]{64}$/i.test(String(config.dataKey)) || (/^[A-Za-z0-9+/=_-]+$/.test(String(config.dataKey)) && Buffer.from(String(config.dataKey), 'base64').length === 32))) problems.push('DATA_KEY is required (32 random bytes as hex). Generate one with: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"');
     if (problems.length) { console.error('Refusing to start:\n - ' + problems.join('\n - ')); process.exit(1); }
     if (config.cookieSameSite === 'none') console.warn('Note: COOKIE_SAMESITE=none lets the website and API live on different domains, but Safari and some privacy browsers block those cookies. Serve both from one domain (see README) for the most reliable sign-in.');
     if (!config.trustProxy) console.warn('WARNING: TRUST_PROXY is not set. Behind Render, Railway or Fly set TRUST_PROXY=1 (or 2 with a second proxy such as Vercel in front) so rate limits see real client IPs.');
@@ -69,6 +72,7 @@ async function start(overrides = {}) {
   const interswitch = overrides.interswitch || createInterswitch(config.interswitch);
   const google = overrides.google || createGoogle({ clientId: config.googleClientId });
   const mailer = overrides.mailer || createMailer({ apiKey: config.resendKey, from: config.mailFrom, replyTo: config.mailReplyTo, isProd: config.isProd });
+  if (mailer.enabled && !config.sendTicketEmails) console.log('Ticket emails are OFF (SEND_TICKET_EMAILS=0). Buyers see their tickets in the app and at their ticket link.');
   if (!mailer.enabled) console.warn('Note: RESEND_API_KEY and MAIL_FROM are not both set, so no email is sent (ticket emails, verification codes, password resets, alerts, announcements). ' + (config.isProd ? 'Set both in production.' : 'Codes are printed here instead.'));
   else if (!/@/.test(config.mailFrom)) console.warn('Note: MAIL_FROM should look like  Swipe <tickets@your-verified-domain.com>');
   if (paystack.enabled && !config.paystackPassFees) console.warn('Note: PAYSTACK_PASS_FEES is not set. If you switch on "Pass fees to customers" in the Paystack dashboard (Settings > Preferences), also set PAYSTACK_PASS_FEES=1 so checkout shows buyers the fee up front.');
@@ -85,8 +89,11 @@ async function start(overrides = {}) {
   if (!google.enabled) console.warn('Note: GOOGLE_CLIENT_ID is not set. Google sign-in is hidden.');
 
   const built = buildApp({ config, cols: conn.cols, paystack, interswitch, google, mailer });
+  // A forgotten .catch() somewhere must never take the whole payment server down: log it and keep serving.
+  if (!process.listenerCount('unhandledRejection')) process.on('unhandledRejection', e => console.error('Unhandled rejection:', e && e.stack || e));
   const server = http.createServer(built.handler);
   server.headersTimeout = 15000; server.requestTimeout = 30000; server.keepAliveTimeout = 5000; server.maxHeadersCount = 60;
+  server.maxRequestsPerSocket = 500; server.timeout = 60000; // slow or endless connections are closed
   await new Promise(res => server.listen(config.port, res));
   const port = server.address().port;
   let demo = null;

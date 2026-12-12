@@ -7,6 +7,7 @@ import { dayParts, eventLink, fmtDate, fmtWhen, icsFor, mapsLink, money } from '
 import { saveCodes, savedCodes } from '../lib/storage.js';
 import { useSession } from '../session.jsx';
 import { scheduleInstallPrompt } from '../install.js';
+import { saveTicketImage } from '../lib/ticketImage.js';
 import { CopyButton, ErrorNote, Loading, ShareButton } from '../components/ui.jsx';
 import Icon from '../components/Icons.jsx';
 import Logo from '../components/Logo.jsx';
@@ -76,6 +77,10 @@ export function TicketPage() {
   const [stLabel, stCls] = ticketState(t, e);
   const url = e ? eventLink(e.id) : '';
   const text = e ? `I’m going to ${e.title} on ${fmtDate(e.startsAt)}. Get your ticket here: ${url}` : '';
+  async function saveImage() {
+    try { const r = await saveTicketImage({ qr, event: e, ticket: t }); if (r === 'downloaded') toast('Ticket saved as a picture'); }
+    catch (er) { toast(er.message || 'Could not save the ticket'); }
+  }
   function addToCalendar() {
     const blob = new Blob([icsFor(e, url)], { type: 'text/calendar' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'swipe-event.ics';
@@ -101,7 +106,7 @@ export function TicketPage() {
             <div className="tkactions">
               <button className="btn ghost small" type="button" onClick={addToCalendar}><Icon name="calAdd" />Add to calendar</button>
               <a className="btn ghost small" href={mapsLink(e)} target="_blank" rel="noopener noreferrer"><Icon name="pin" />Directions</a>
-              {qr ? <a className="btn ghost small" href={qr} download={`${t.code}.png`}><Icon name="download" />Save QR</a> : null}
+              {qr ? <button className="btn ghost small" type="button" onClick={saveImage}><Icon name="download" />Save ticket</button> : null}
             </div>
           ) : null}
         </div>

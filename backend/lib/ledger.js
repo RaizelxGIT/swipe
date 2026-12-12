@@ -19,7 +19,7 @@ function releaseNote(event, tier, now) {
   return tier.payout.advancePct ? `${tier.payout.advancePct}% once refunds close, the rest when the event starts` : 'Released when the event starts';
 }
 
-function computeBalance({ events, entries, payouts, tier, now = new Date() }) {
+function computeBalance({ events, entries, payouts, debtPayments = [], tier, now = new Date() }) {
   const net = new Map();
   for (const e of entries) net.set(e.eventId, (net.get(e.eventId) || 0) + e.amountKobo);
   let released = 0, locked = 0;
@@ -33,7 +33,9 @@ function computeBalance({ events, entries, payouts, tier, now = new Date() }) {
   }
   const paidOut = payouts.filter(p => p.status === 'paid').reduce((s, p) => s + p.amountKobo, 0);
   const requested = payouts.filter(p => p.status === 'requested').reduce((s, p) => s + p.amountKobo, 0);
-  const available = released - paidOut - requested;
-  return { available, locked, paidOut, requested, earned: [...net.values()].reduce((s, x) => s + x, 0), debt: available < 0 ? -available : 0, perEvent };
+  // Money the organiser paid back through the gateway after a cancellation (see lib/finance.js)
+  const repaid = debtPayments.filter(d => d.status === 'paid').reduce((s, d) => s + d.creditKobo, 0);
+  const available = released - paidOut - requested + repaid;
+  return { available, locked, paidOut, requested, repaid, earned: [...net.values()].reduce((s, x) => s + x, 0), debt: available < 0 ? -available : 0, perEvent };
 }
 module.exports = { refundDeadline, releasable, computeBalance };

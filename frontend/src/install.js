@@ -11,6 +11,7 @@ const isStandalone = () => matchMedia('(display-mode: standalone)').matches || n
 export const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const dismissed = () => Date.now() - store.get('swipe_install_dismissed', 0) < 14 * 86400000;
 const installed = () => store.get('swipe_installed', false);
+export const isInstalled = () => isStandalone() || installed();
 export const canInstallNow = () => !isStandalone() && !installed() && !!installEvent;
 const canPrompt = () => !isStandalone() && !installed() && !dismissed() && (!!installEvent || isIos());
 let snapshot = { canInstall: false, bannerOpen: false };
@@ -43,5 +44,5 @@ const subscribe = f => { subs.add(f); return () => subs.delete(f); };
 export function useInstall() {
   const s = useSyncExternalStore(subscribe, () => snapshot);
   useEffect(() => { if (isIos()) scheduleInstallPrompt(9000); }, []);
-  return { ...s, ios: !installEvent && isIos() };
+  return { ...s, ios: !installEvent && isIos(), installed: isInstalled() };
 }

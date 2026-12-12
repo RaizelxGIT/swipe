@@ -444,3 +444,91 @@ body.nobar .install{bottom:calc(86px + var(--sab))}
 .varchip{border:1px dashed var(--line);background:#fff;border-radius:99px;padding:6px 12px;font-size:.82rem;font-family:ui-monospace,Menlo,monospace;cursor:pointer}
 .varchip:hover{border-color:var(--acc);color:var(--acc)}
 .mailprev{background:var(--wash);border-radius:14px;padding:14px 16px;white-space:pre-wrap;line-height:1.5}
+
+/* =====================================================================
+   Polish layer: animated nav underline, floating phone tab bar, depth,
+   thumb-friendly sizes, layouts that don't overflow on small screens.
+   ===================================================================== */
+:root{--shadow:0 1px 2px rgba(10,10,10,.04),0 12px 30px -16px rgba(10,10,10,.20);--spring:cubic-bezier(.2,.9,.25,1.12)}
+a,button,.chip,.btn,select,summary{touch-action:manipulation}
+img{max-width:100%}
+
+/* ----- nav underline: slides in from the left on hover/focus and when a page is active, sweeps out to the right when you leave ----- */
+.top nav a:not(.btn),.top nav .linkbtn{position:relative;padding:8px 2px;color:var(--mut)}
+.top nav a:not(.btn)::after,.top nav .linkbtn::after{content:"";position:absolute;left:0;right:0;bottom:1px;height:2.5px;border-radius:3px;background:linear-gradient(90deg,var(--acc),#6d86ff);transform:scaleX(0);transform-origin:right center;transition:transform .38s var(--spring)}
+.top nav a:not(.btn):hover::after,.top nav a:not(.btn):focus-visible::after,.top nav .linkbtn:hover::after,.top nav .linkbtn:focus-visible::after{transform:scaleX(1);transform-origin:left center}
+.top nav a:not(.btn).on{color:var(--ink)}
+.top nav a:not(.btn).on::after{transform:scaleX(1);transform-origin:left center;animation:underline-in .5s var(--spring)}
+.top nav a:not(.btn):focus-visible,.top nav .linkbtn:focus-visible{outline:none}
+@keyframes underline-in{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+/* phone tab bar: the active tab's bar grows out of the middle and its icon lifts */
+.tabbar a::before{content:"";position:absolute;top:-6px;left:50%;width:0;height:3px;border-radius:0 0 4px 4px;background:var(--acc);transform:translateX(-50%);transition:width .35s var(--spring)}
+.tabbar a.on::before{width:28px;top:-6px;animation:none}
+.tabbar a svg{transition:transform .3s var(--spring),color .2s}
+.tabbar a.on{color:var(--acc)}
+.tabbar a.on svg{transform:translateY(-2px) scale(1.1)}
+
+/* ----- depth ----- */
+.panel,.tk,.stat,.item,.me,.tablewrap,.tierform,.ticket,.erow{box-shadow:var(--shadow)}
+.btn:not(.ghost):not(.danger){box-shadow:0 6px 16px -8px rgba(10,10,10,.55)}
+.btn.ghost,.btn.danger{box-shadow:none}
+.chip.on{box-shadow:0 6px 14px -8px rgba(10,10,10,.6)}
+
+/* ----- split layouts (admin review, money): one column on phones ----- */
+.split{display:grid;gap:24px;align-items:start}
+@media (max-width:899px){.split{grid-template-columns:1fr!important}}
+
+/* ----- install card, steps, debt ----- */
+.installcard .ic{display:flex;gap:14px;align-items:center}
+.installcard .ic img{border-radius:14px;flex:none}
+.installcard .ic h2{margin-bottom:2px}
+.steps{margin:0;padding-left:22px;display:grid;gap:10px;line-height:1.4}
+.shareico{vertical-align:-4px}
+.debtpanel{border-color:#e7c3bf;background:linear-gradient(180deg,#fff 40%,#fff6f4)}
+.debtpanel h2{color:var(--bad)}
+
+/* ----- phones ----- */
+@media (max-width:899px){
+  :root{--tab:86px}
+  /* floating, frosted tab bar */
+  .tabbar{left:12px;right:12px;bottom:calc(10px + var(--sab));border:1px solid rgba(10,10,10,.06);border-radius:28px;padding:6px;background:rgba(255,255,255,.80);backdrop-filter:saturate(1.7) blur(22px);-webkit-backdrop-filter:saturate(1.7) blur(22px);box-shadow:0 14px 40px -12px rgba(10,10,10,.32),0 2px 6px rgba(10,10,10,.06)}
+  .tabbar a{min-height:56px;border-radius:22px;font-size:.72rem;transition:background .25s,transform .15s}
+  .tabbar a.on{background:var(--accbg)}
+  .tabbar a:active{transform:scale(.95);background:var(--wash)}
+  .mtop{padding-left:16px;padding-right:16px}
+  .mtop .who{width:40px;height:40px;box-shadow:0 6px 14px -8px rgba(10,10,10,.6)}
+  .mtop .login{min-height:40px;display:inline-flex;align-items:center}
+  body.nobar #toast{bottom:calc(92px + var(--sab))}
+}
+@media (max-width:599px){
+  main{padding:12px 14px calc(var(--tab) + 26px + var(--sab))}
+  body.nobar main{padding-bottom:calc(104px + var(--sab))}
+  h1{font-size:clamp(1.75rem,8.4vw,2.3rem)}
+  .panel{padding:16px;border-radius:22px;gap:14px}
+  .btn{min-height:50px}
+  .btn.small{min-height:44px;padding:10px 16px}
+  .linkbtn{min-height:40px;display:inline-flex;align-items:center}
+  input,select,textarea{min-height:50px;border-radius:14px;font-size:16px} /* 16px stops iPhones zooming into the field */
+  textarea{min-height:120px}
+  .chip{min-height:42px;display:inline-flex;align-items:center}
+  .page-head{align-items:stretch}
+  .page-head>.btn{width:100%}
+  .actions{gap:10px}
+  .actions .btn{flex:1 1 150px}
+  .me{flex-wrap:wrap}
+  .me .actions{width:100%;justify-content:stretch!important}
+  .kv{grid-template-columns:1fr;gap:0}
+  .kv dt{font-size:.74rem;text-transform:uppercase;letter-spacing:.05em;margin-top:12px}
+  .kv dd{font-size:1.02rem}
+  .tablewrap{border-radius:18px}
+  .tablewrap table{font-size:.9rem}
+  .balgrid .hero-stat{grid-column:1/-1}
+  .hero-stat b{font-size:2rem}
+  .tabs{margin:14px -14px;padding:0 14px}
+  .tabs a{padding:14px 14px}
+  .sheet{border-radius:28px 28px 0 0}
+  .sheet footer{padding-bottom:calc(14px + var(--sab))}
+  .install{border-radius:20px}
+  .ticket{border-radius:28px}
+  .verifybar{padding:10px 14px}
+}

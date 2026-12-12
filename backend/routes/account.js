@@ -5,7 +5,6 @@ const crypto = require('crypto');
 const { rid } = require('../lib/security');
 const { parseImageDataUrl } = require('../lib/images');
 const { TIERS, tierById, publicTier, metricsFor, earnedTier, progressTo } = require('../lib/tiers');
-const { computeBalance } = require('../lib/ledger');
 
 const MIN_PAYOUT = 1000;
 // Active liveness: the server picks a random sequence per attempt, the camera screen asks the person to do each action,
@@ -165,17 +164,13 @@ module.exports = function accountRoutes(app) {
   });
 
   /* ----- money ----- */
-  async function balanceFor(ctx) {
-    const [events, entries, payouts] = await Promise.all([cols.events.find({ hostId: ctx.user.id }, P).toArray(), cols.ledger.find({ hostId: ctx.user.id }, P).toArray(), cols.payouts.find({ hostId: ctx.user.id }, P).sort({ createdAt: -1 }).toArray()]);
-    const u = await cols.users.findOne({ id: ctx.user.id }, P);
-    return { bal: computeBalance({ events, entries, payouts, tier: tierById(u.tier || 1) }), payouts, tier: tierById(u.tier || 1) };
-  }
+  const balanceFor = ctx => app.finance.balanceFor(ctx.user.id);
   router.get('/api/host/finance', auth, async ctx => {
     const { bal, payouts, tier } = await balanceFor(ctx);
     const pa = await cols.payoutAccounts.findOne({ userId: ctx.user.id }, P);
     return {
       tier: publicTier(tier), minPayout: MIN_PAYOUT,
-      balance: { available: naira(bal.available), locked: naira(bal.locked), paidOut: naira(bal.paidOut), requested: naira(bal.requested), earned: naira(bal.earned), debt: naira(bal.debt) },
+      balance: { available: naira(bal.available), locked: naira(bal.locked), paidOut: naira(bal.paidOut), requested: naira(bal.requested), earned: naira(bal.earned), debt: naira(bal.debt), repaid: naira(bal.repaid) },
       events: bal.perEvent.map(e => ({ eventId: e.eventId, title: e.title, status: e.status, net: naira(e.net), released: naira(e.released), locked: naira(e.locked), note: e.note })),
       payouts: payouts.map(p => ({ id: p.id, amount: naira(p.amountKobo), status: p.status, createdAt: p.createdAt, paidAt: p.paidAt || null, reference: p.reference || null, rejectionReason: p.rejectionReason || null })),
       payoutAccount: pa ? { bankName: pa.bankName, last4: pa.last4, accountName: pa.accountName, lockedUntil: pa.lockedUntil && pa.lockedUntil > new Date() ? pa.lockedUntil : null } : null

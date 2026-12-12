@@ -46,7 +46,7 @@ function createMailer({ apiKey, from, replyTo, fetchImpl = globalThis.fetch, bas
   }
 
   const payload = m => ({
-    from, to: list(m.to), subject: String(m.subject || '').slice(0, 200), html: m.html, text: m.text,
+    from, to: list(m.to), subject: String(m.subject || '').replace(/[\r\n]+/g, ' ').slice(0, 200), html: m.html, text: m.text,
     ...(replyTo ? { reply_to: replyTo } : {}),
     ...(m.headers ? { headers: m.headers } : {}),
     ...(m.attachments && m.attachments.length ? { attachments: m.attachments.map(a => ({ filename: a.filename, content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : a.content, ...(a.contentId ? { content_id: a.contentId } : {}), ...(a.contentType ? { content_type: a.contentType } : {}) })) } : {}),

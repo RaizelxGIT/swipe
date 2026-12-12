@@ -60,6 +60,8 @@ module.exports = function hostRoutes(app) {
     return id;
   }
   async function assertCanGoLive(ctx, excludeId) {
+    const debt = await app.finance.debtOf(ctx.user.id);
+    if (debt > 0) throw new HttpError(402, `You owe ₦${(debt / 100).toLocaleString('en-NG')} from a cancelled event. Pay it from your Money page, then you can publish events again.`, { debt: debt / 100, payUrl: '/host/money' });
     const tier = userTier(ctx);
     const n = await cols.events.countDocuments({ hostId: ctx.user.id, status: 'published', endsAt: { $gte: new Date() }, id: { $ne: excludeId || '-' } });
     if (n >= tier.maxLiveEvents) throw new HttpError(403, `${tier.name} organisers can have ${tier.maxLiveEvents} live events at a time.${tier.id < 5 ? ' Finish or unpublish one, or move up a tier.' : ''}`, { upgrade: tier.id < 5, tier: tier.id });
@@ -295,7 +297,9 @@ module.exports = function hostRoutes(app) {
     if (t.eventId !== e.id) throw new HttpError(404, 'This ticket is for a different event', { status: 'invalid' });
     const tier = await cols.tiers.findOne({ id: t.tierId }, P);
     const view = x => ({ code: x.code, name: x.name, usedAt: x.usedAt, tierName: tier ? tier.name : 'Ticket' });
-    if (t.refundState === 'refunded' || t.refundState === 'refunding') return { status: 'refunded', ticket: view(t) };
+    // Tickets of a cancelled event are refunded in the background, so don't admit them even before their refund has gone through.
+    if (e.status === 'cancelled' || t.refundState === 'refunded' || t.refundState === 'refunding') return { status: 'refunded', ticket: view(t) };
+    if (e.status === 'cancelled') return { status: 'refunded', ticket: view(t) };
     const upd = await cols.tickets.findOneAndUpdate({ code, usedAt: null, refundState: null }, { $set: { usedAt: new Date() } }, { returnDocument: 'after', ...P });
     if (upd) return { status: 'valid', ticket: view(upd) };
     const now = await cols.tickets.findOne({ code }, P);
