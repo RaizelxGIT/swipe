@@ -8,13 +8,13 @@ import { useToast } from '../../toast.jsx';
 import { fmtShort, money } from '../../lib/format.js';
 import { Loading } from '../../components/ui.jsx';
 
-const TABS = ['kyc', 'payouts', 'organisers', 'refunds', 'email'];
+const TABS = ['revenue', 'kyc', 'payouts', 'organisers', 'refunds', 'email'];
 const ACTION_LABEL = { turn_left: 'Turned head left', turn_right: 'Turned head right', blink: 'Blinked', open_mouth: 'Opened mouth' };
 
 export default function Admin() {
   const { me } = useSession();
   const { tab: raw } = useParams();
-  const tab = TABS.includes(raw) ? raw : 'kyc';
+  const tab = TABS.includes(raw) ? raw : 'revenue';
   const { data: ov, reload } = useAsync(() => (me && me.role === 'admin' ? api('/api/admin/overview') : Promise.resolve(null)), [tab]);
   if (!me || me.role !== 'admin') return <p className="empty">Page not found. <Link to="/">Back to events</Link></p>;
   if (!ov) return <Loading />;
@@ -23,13 +23,14 @@ export default function Admin() {
     <>
       <div className="page-head"><div><h1 style={{ fontSize: '2rem' }}>Admin</h1><p>{ov.organisers} accounts</p></div></div>
       <div className="tabs">
+        <Link to="/admin/revenue" className={tab === 'revenue' ? 'on' : ''}>Revenue</Link>
         <Link to="/admin/kyc" className={tab === 'kyc' ? 'on' : ''}>Identity reviews{badge(ov.pendingKyc)}</Link>
         <Link to="/admin/payouts" className={tab === 'payouts' ? 'on' : ''}>Payouts{badge(ov.payoutRequests)}</Link>
         <Link to="/admin/organisers" className={tab === 'organisers' ? 'on' : ''}>Organisers</Link>
         <Link to="/admin/refunds" className={tab === 'refunds' ? 'on' : ''}>Refund issues{badge(ov.refundsNeedingAttention)}</Link>
         <Link to="/admin/email" className={tab === 'email' ? 'on' : ''}>Email users</Link>
       </div>
-      {tab === 'kyc' ? <KycTab onChange={reload} /> : tab === 'payouts' ? <PayoutsTab onChange={reload} /> : tab === 'organisers' ? <OrganisersTab /> : tab === 'email' ? <EmailTab /> : <RefundsTab onChange={reload} />}
+      {tab === 'revenue' ? <RevenueTab /> : tab === 'kyc' ? <KycTab onChange={reload} /> : tab === 'payouts' ? <PayoutsTab onChange={reload} /> : tab === 'organisers' ? <OrganisersTab /> : tab === 'email' ? <EmailTab /> : <RefundsTab onChange={reload} />}
     </>
   );
 }
@@ -60,7 +61,7 @@ function KycTab({ onChange }) {
   );
 }
 function KycDetail({ userId, onDecided }) {
-  const { data: k } = useAsync(() => api('/api/admin/kyc/' + encodeURIComponent(userId)), [userId]);
+  const { data: k } = useAsync(() => api('/api/admin/kyc/' + encodeURIComponent(userId)), [userId], { cache: false });
   const [reason, setReason] = useState('');
   const [err, setErr] = useState('');
   if (!k) return <Loading />;
@@ -264,6 +265,77 @@ function EmailTab() {
         {setup.history.length ? <div className="tablewrap"><table><thead><tr><th>When</th><th>Subject</th><th>Status</th><th>Delivered</th></tr></thead><tbody>
           {setup.history.map(h => <tr key={h.id}><td>{fmtShort(h.createdAt)}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}>{h.subject}{h.serviceNotice ? <> <span className="pill warn">service</span></> : null}</td><td><span className={`pill ${h.status === 'done' ? 'ok' : h.status === 'sending' ? 'warn' : 'bad'}`}>{h.status}</span></td><td>{h.sent} of {h.total}{h.failed ? <> · <span className="note">{h.failed} failed</span></> : null}</td></tr>)}
         </tbody></table></div> : <p className="note">Nothing sent yet.</p>}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Swipe's own money ---------- */
+const k = v => money((v || 0) / 100);   // the revenue report is in kobo
+const monthName = m => new Date(m + '-15T12:00:00Z').toLocaleDateString('en-NG', { month: 'short', year: 'numeric' });
+
+function RevenueTab() {
+  const toast = useToast();
+  const { data: d, reload } = useAsync(() => api('/api/admin/revenue'), []);
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  if (!d) return <Loading />;
+  const t = d.totals, h = d.holding;
+  const maxMonth = Math.max(1, ...d.byMonth.map(m => m.fee));
+  async function claim(all) {
+    setErr(''); setBusy(true);
+    try {
+      const r = await api('/api/admin/revenue/claim', { method: 'POST', body: all ? { note } : { amount, note } });
+      toast(`Recorded ${money(r.claimed)} as claimed`); setAmount(''); setNote(''); reload();
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
+  return (
+    <div className="stack">
+      <p className="note">Swipe keeps <strong>{d.percent}%</strong> of ticket sales, taken out of the organiser’s earnings (buyers pay nothing extra). A fee only becomes ours once its event has finished. If a ticket is refunded, or an event is cancelled, the fee for it goes back.</p>
+      <div className="statgrid" style={{ marginTop: 0 }}>
+        <div className="stat"><b>{k(t.claimable)}</b><span>Ready to claim</span><em>Earned on finished events{t.claimed ? `, after ${k(t.claimed)} already claimed` : ''}</em></div>
+        <div className="stat"><b>{k(t.onTheWay)}</b><span>On the way</span><em>Events not finished yet</em></div>
+        <div className="stat"><b>{k(t.earned)}</b><span>Earned in total</span><em>{t.completedEvents} finished event{t.completedEvents === 1 ? '' : 's'}</em></div>
+        <div className="stat"><b>{k(t.givenBack)}</b><span>Given back</span><em>Refunds and cancelled events</em></div>
+      </div>
+
+      <div className="panel">
+        <h2>Claim your fees</h2>
+        <p className="note">Swipe’s fees sit in your payment gateway balance. Take the money out there, then record it here so we never count it twice. Only earned fees can be claimed.</p>
+        {t.claimable > 0 ? (
+          <div className="stack">
+            <div className="two"><label>Amount (₦) <small>blank = everything</small><input type="number" inputMode="numeric" min="1" max={Math.floor(t.claimable / 100)} value={amount} onChange={e => setAmount(e.target.value)} placeholder={String(Math.floor(t.claimable / 100))} /></label>
+              <label>Note <small>optional</small><input maxLength={120} value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Paystack transfer, 14 Dec" /></label></div>
+            <p className="err" role="alert">{err}</p>
+            <div className="actions"><button className="btn" type="button" disabled={busy} onClick={() => claim(!amount)}>{busy ? 'Saving…' : amount ? `Record ${money(Number(amount))} as claimed` : `Record ${k(t.claimable)} as claimed`}</button></div>
+          </div>
+        ) : <p className="note">Nothing to claim yet. {t.onTheWay > 0 ? `${k(t.onTheWay)} becomes claimable as events finish.` : ''}</p>}
+        {d.claims.length ? <div className="tablewrap" style={{ marginTop: 14 }}><table><thead><tr><th>When</th><th>Amount</th><th>Note</th></tr></thead><tbody>{d.claims.map(c => <tr key={c.id}><td>{fmtShort(c.at)}</td><td>{k(c.amount)}</td><td style={{ whiteSpace: 'normal' }}>{c.note || '·'}</td></tr>)}</tbody></table></div> : null}
+      </div>
+
+      <div className="panel">
+        <h2>Money we’re holding</h2>
+        <div className="kv">
+          <dt>Owed to organisers</dt><dd>{k(h.owedToOrganisers)} <span className="note">({k(h.ofWhichLocked)} not yet released, {k(h.payoutsWaiting)} in payout requests)</span></dd>
+          <dt>Paid out so far</dt><dd>{k(h.paidOut)}</dd>
+          <dt>Owed to Swipe</dt><dd>{k(h.organiserDebt)} <span className="note">from organisers who cancelled events</span></dd>
+          <dt>Ticket sales</dt><dd>{k(t.ticketSales)} <span className="note">paid, minus refunds</span></dd>
+        </div>
+        {d.debtors.length ? <div className="tablewrap" style={{ marginTop: 14 }}><table><thead><tr><th>Organiser</th><th>Owes</th></tr></thead><tbody>{d.debtors.map(x => <tr key={x.hostId}><td><strong>{x.name}</strong> <span className="note">{x.email}</span></td><td>{k(x.debt)}</td></tr>)}</tbody></table></div> : null}
+      </div>
+
+      <div className="panel">
+        <h2>On the way</h2>
+        {d.upcoming.length ? <div className="tablewrap"><table><thead><tr><th>Event</th><th>Fee</th><th>Claimable from</th></tr></thead><tbody>{d.upcoming.map(u => <tr key={u.eventId}><td style={{ whiteSpace: 'normal', minWidth: 160 }}><strong>{u.title}</strong> <span className="pill">{u.status}</span></td><td>{k(u.fee)}</td><td>{fmtShort(u.claimableFrom)}</td></tr>)}</tbody></table></div> : <p className="note">Nothing waiting on an event.</p>}
+      </div>
+
+      <div className="panel">
+        <h2>Earned by month</h2>
+        {d.byMonth.length ? <div className="monthbars">{d.byMonth.map(m => <div key={m.month} className="mb"><span>{monthName(m.month)}</span><i style={{ width: `${Math.max(3, (m.fee / maxMonth) * 100)}%` }} /><b>{k(m.fee)}</b></div>)}</div> : <p className="note">No finished events yet.</p>}
+        {d.topEvents.length ? <><h3 style={{ margin: '18px 0 8px' }}>Top events</h3><div className="tablewrap"><table><tbody>{d.topEvents.map(e => <tr key={e.eventId}><td style={{ whiteSpace: 'normal' }}><strong>{e.title}</strong></td><td>{k(e.fee)}</td><td className="note">{fmtShort(e.endedAt)}</td></tr>)}</tbody></table></div></> : null}
       </div>
     </div>
   );

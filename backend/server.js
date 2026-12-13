@@ -28,6 +28,8 @@ function buildConfig(env) {
     // Email switches (1 = on, 0 = off). Handy on Resend's free plan, which only allows a small number of emails a day.
     sendTicketEmails: !['0', 'false', 'no', 'off'].includes(String(env.SEND_TICKET_EMAILS ?? '1').toLowerCase()),
     sendBuyerAlerts: !['0', 'false', 'no', 'off'].includes(String(env.SEND_BUYER_ALERTS ?? '1').toLowerCase()),
+    // Swipe's cut of ticket sales, in percent. Taken from the organiser's earnings (buyers pay nothing extra), and only claimable by Swipe once the event is over.
+    swipeFeePercent: (() => { const n = Number(env.SWIPE_FEE_PERCENT ?? 5); return Number.isFinite(n) && n >= 0 && n <= 30 ? n : 5; })(),
     resendKey: env.RESEND_API_KEY || '',
     mailFrom: env.MAIL_FROM || '',
     mailReplyTo: env.MAIL_REPLY_TO || '',

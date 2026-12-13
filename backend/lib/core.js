@@ -120,11 +120,16 @@ function createCore({ cols, gateways, config, notify }) {
     }));
     try {
       await cols.tickets.insertMany(tickets.map(t => ({ ...t })));
-      await cols.orders.updateOne({ ref }, { $set: { status: 'paid', paidAt: now } });
+      // Swipe's fee: a percentage of the ticket price, kept out of the organiser's earnings from the start. It becomes Swipe's money only
+      // once the event is over, and goes back if the ticket is refunded or the event is cancelled (see lib/platform.js).
+      const swipeFeePct = config.swipeFeePercent ?? 5;
+      const swipeFeeKobo = prev.amountKobo > 0 ? Math.round((prev.amountKobo * swipeFeePct) / 100) : 0;
+      await cols.orders.updateOne({ ref }, { $set: { status: 'paid', paidAt: now, swipeFeeKobo, swipeFeePct } });
       if (prev.amountKobo > 0) {
         // With Paystack's "Pass fees to customers" on, the customer paid the fee on top, so the organiser keeps the full ticket price.
         const organizerFee = Math.max(0, (prev.feeKobo || 0) - (prev.customerFeeKobo || 0));
         await ledgerAdd({ key: `sale:${ref}`, hostId: prev.hostId, eventId: prev.eventId, orderRef: ref, type: 'sale', amountKobo: prev.amountKobo - organizerFee, feeKobo: prev.feeKobo || 0, customerFeeKobo: prev.customerFeeKobo || 0 });
+        if (swipeFeeKobo > 0) await ledgerAdd({ key: `fee:${ref}`, hostId: prev.hostId, eventId: prev.eventId, orderRef: ref, type: 'swipe_fee', amountKobo: -swipeFeeKobo });
       }
     } catch (e) {
       await cols.tickets.deleteMany({ orderRef: ref }).catch(() => {});

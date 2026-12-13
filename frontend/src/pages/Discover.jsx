@@ -4,6 +4,8 @@ import { useSession } from '../session.jsx';
 import { Link, nav, useSearchParams } from '../router.jsx';
 import { groupByDay, lagosDate } from '../lib/format.js';
 import { store } from '../lib/storage.js';
+import { fromPreset, sameSearch, toPreset, usePresets } from '../lib/presets.js';
+import { useToast } from '../toast.jsx';
 import { EventCard, EventSkeleton } from '../components/ui.jsx';
 import Icon from '../components/Icons.jsx';
 import Logo from '../components/Logo.jsx';
@@ -19,11 +21,24 @@ const DATE_CHIPS = [['today', 'Today'], ['weekend', 'This weekend'], ['week', 'N
 // Remembers the feed, so coming back from an event lands on the same spot instead of reloading from the top.
 const memo = { key: '', items: [], page: 0, pages: 1, total: 0, y: 0 };
 
+// The first page of a few recent searches is also saved on the device, so the feed appears at once after a reload (or while a
+// sleeping server wakes up) and is refreshed behind the scenes.
+const FEED = 'swipe_feed';
+const readFeed = k => { const v = store.get(FEED, {})[k]; return v && Date.now() - v.at < 24 * 3600000 ? v : null; };
+function writeFeed(k, d) {
+  const all = { ...store.get(FEED, {}), [k]: { items: d.events, pages: d.pages, total: d.total, at: Date.now() } };
+  const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 5);
+  store.set(FEED, Object.fromEntries(keep));
+}
+
 export default function Discover() {
   const { cfg } = useSession();
   const [params, setParams] = useSearchParams();
   const f = useMemo(() => ({ q: params.get('q') || '', city: params.get('city') || '', category: params.get('category') || '', from: params.get('from') || '', to: params.get('to') || '', free: params.get('free') === '1' ? '1' : '' }), [params]);
   const presets = useMemo(datePresets, []);
+  const saved = usePresets();
+  const toast = useToast();
+  const applySaved = p => { const x = fromPreset(p, presets); store.set('swipe_city', x.city); setParams(Object.fromEntries(Object.entries(x).filter(([, v]) => v))); };
   const dateOn = k => f.from === presets[k][0] && f.to === presets[k][1];
   const set = useCallback(patch => setParams({ ...f, ...patch }), [f, setParams]);
 
@@ -46,7 +61,8 @@ export default function Discover() {
   /* ---- the feed: pages are appended as you scroll ---- */
   const key = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
   const restored = memo.key === key && memo.page > 0;
-  const [st, setSt] = useState(restored ? { items: memo.items, page: memo.page, pages: memo.pages, total: memo.total, loading: false, error: null } : { items: [], page: 0, pages: 1, total: 0, loading: true, error: null });
+  const seed0 = restored ? null : readFeed(key);
+  const [st, setSt] = useState(restored ? { items: memo.items, page: memo.page, pages: memo.pages, total: memo.total, loading: false, error: null } : { items: seed0 ? seed0.items : [], page: 0, pages: 1, total: seed0 ? seed0.total : 0, loading: true, error: null });
   const busy = useRef(false);
   const keyRef = useRef(key); keyRef.current = key;
 
@@ -57,6 +73,7 @@ export default function Discover() {
     try {
       const qs = new URLSearchParams(k); if (page > 1) qs.set('page', page);
       const d = await api('/api/events?' + qs.toString());
+      if (page === 1) writeFeed(k, d);
       if (keyRef.current !== k) return; // the filters changed while this was loading
       setSt(s => {
         const items = page === 1 ? d.events : [...s.items, ...d.events.filter(e => !s.items.some(x => x.id === e.id))];
@@ -71,7 +88,8 @@ export default function Discover() {
   useEffect(() => {
     if (skipFirst.current) { skipFirst.current = false; return; }
     busy.current = false;
-    setSt({ items: [], page: 0, pages: 1, total: 0, loading: true, error: null });
+    const seed = readFeed(key); // show what we saw last time straight away, then refresh it
+    setSt({ items: seed ? seed.items : [], page: 0, pages: 1, total: seed ? seed.total : 0, loading: true, error: null });
     load(1, key);
   }, [key, load]);
 
@@ -103,6 +121,7 @@ export default function Discover() {
           <button type="button" className="filterbtn" aria-label={activeCount ? `Filters, ${activeCount} on` : 'Filters'} onClick={() => setSheet(true)}><Icon name="sliders" />{activeCount ? <b>{activeCount}</b> : null}</button>
         </form>
         <div className="chips" aria-label="Quick filters">
+          {saved.presets.slice(0, 4).map(p => { const on = sameSearch(fromPreset(p, presets), f); return <button key={p.id} type="button" className={`chip ${on ? 'on' : ''}`} onClick={() => (on ? clear() : applySaved(p))}><Icon name="bookmark" />{p.name}</button>; })}
           <button type="button" className={`chip cityc ${f.city ? 'on' : ''}`} onClick={() => setSheet(true)}><Icon name="pin" />{f.city || 'Anywhere'}</button>
           <button type="button" className={`chip ${dateOn('today') ? 'on' : ''}`} onClick={() => set(dateOn('today') ? { from: '', to: '' } : { from: presets.today[0], to: presets.today[1] })}>Today</button>
           <button type="button" className={`chip ${dateOn('weekend') ? 'on' : ''}`} onClick={() => set(dateOn('weekend') ? { from: '', to: '' } : { from: presets.weekend[0], to: presets.weekend[1] })}>This weekend</button>
@@ -138,25 +157,42 @@ export default function Discover() {
         )}
       </div>
 
-      {sheet ? <FilterSheet f={f} cfg={cfg} presets={presets} onClose={() => setSheet(false)} onApply={next => { store.set('swipe_city', next.city || ''); set(next); setSheet(false); }} onClear={() => { clear(); setSheet(false); }} /> : null}
+      {sheet ? <FilterSheet f={f} cfg={cfg} presets={presets} saved={saved} toast={toast} applySaved={p => { applySaved(p); setSheet(false); }} onClose={() => setSheet(false)} onApply={next => { store.set('swipe_city', next.city || ''); set(next); setSheet(false); }} onClear={() => { clear(); setSheet(false); }} /> : null}
     </div>
   );
 }
 
-function FilterSheet({ f, cfg, presets, onClose, onApply, onClear }) {
+function FilterSheet({ f, cfg, presets, saved, toast, applySaved, onClose, onApply, onClear }) {
+  const [name, setName] = useState('');
+  const [saving, setSaving] = useState(false);
   const [d, setD] = useState({ city: f.city, category: f.category, free: f.free, from: f.from, to: f.to });
   const on = k => d.from === presets[k][0] && d.to === presets[k][1];
   const anyDate = !d.from && !d.to;
+  const current = { q: f.q, city: d.city, category: d.category, free: d.free, from: d.from, to: d.to };
+  const canSave = !!(current.q || current.city || current.category || current.free || current.from || current.to);
+  async function save() {
+    setSaving(true);
+    try { await saved.add(name, toPreset(current, presets)); setName(''); toast('Search saved'); }
+    catch (e) { toast(e.message); }
+    setSaving(false);
+  }
   return (
-    <Sheet title="Filters" onClose={onClose} footer={<><button className="btn ghost" type="button" onClick={onClear}>Clear all</button><button className="btn" type="button" onClick={() => onApply(d)}>Show events</button></>}>
+    <Sheet compact title="Filters" onClose={onClose} footer={<><button className="btn ghost" type="button" onClick={onClear}>Clear all</button><button className="btn" type="button" onClick={() => onApply(d)}>Show events</button></>}>
+      {saved.presets.length ? (
+        <div className="fgroup"><b>Saved searches</b>
+          <div className="wrapchips scroll">
+            {saved.presets.map(p => <span key={p.id} className="savedchip"><button type="button" onClick={() => applySaved(p)}><Icon name="bookmark" />{p.name}</button><button type="button" className="x" aria-label={`Delete ${p.name}`} onClick={() => saved.remove(p.id)}>×</button></span>)}
+          </div>
+        </div>
+      ) : null}
       <div className="fgroup"><b>Where</b>
-        <div className="wrapchips">
+        <div className="wrapchips scroll">
           <button type="button" className={`chip ${!d.city ? 'on' : ''}`} onClick={() => setD({ ...d, city: '' })}>Anywhere</button>
           {cfg.cities.map(c => <button key={c} type="button" className={`chip ${d.city === c ? 'on' : ''}`} onClick={() => setD({ ...d, city: c })}>{c}</button>)}
         </div>
       </div>
       <div className="fgroup"><b>When</b>
-        <div className="wrapchips">
+        <div className="wrapchips scroll">
           <button type="button" className={`chip ${anyDate ? 'on' : ''}`} onClick={() => setD({ ...d, from: '', to: '' })}>Any date</button>
           {DATE_CHIPS.map(([k, label]) => <button key={k} type="button" className={`chip ${on(k) ? 'on' : ''}`} onClick={() => setD({ ...d, from: presets[k][0], to: presets[k][1] })}>{label}</button>)}
         </div>
@@ -169,11 +205,17 @@ function FilterSheet({ f, cfg, presets, onClose, onApply, onClear }) {
         </div>
       </div>
       <div className="fgroup"><b>Type of event</b>
-        <div className="wrapchips">
+        <div className="wrapchips scroll">
           <button type="button" className={`chip ${!d.category ? 'on' : ''}`} onClick={() => setD({ ...d, category: '' })}>All</button>
           {cfg.categories.map(c => <button key={c.id} type="button" className={`chip ${d.category === c.id ? 'on' : ''}`} onClick={() => setD({ ...d, category: c.id })}>{c.label}</button>)}
         </div>
       </div>
+      {canSave ? (
+        <div className="fgroup"><b>Save this search</b>
+          <div className="savebar"><input value={name} maxLength={40} placeholder="Name it, e.g. Lagos weekends" onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); if (name.trim()) save(); } }} /><button className="btn ghost" type="button" disabled={saving || !name.trim()} onClick={save}>Save</button></div>
+          <p className="hint" style={{ marginTop: 6 }}>Kept on this device, and on your account when you’re logged in.</p>
+        </div>
+      ) : null}
     </Sheet>
   );
 }

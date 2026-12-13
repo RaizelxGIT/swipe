@@ -1,7 +1,7 @@
 /* Swipe service worker. Keeps the app shell and your tickets available offline.
    Built asset names carry a content hash, so cached copies never go stale. */
-const SHELL = 'swipe-shell-v2';
-const RUNTIME = 'swipe-runtime-v2';
+const SHELL = 'swipe-shell-v3';
+const RUNTIME = 'swipe-runtime-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => {
@@ -15,10 +15,11 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const sameOrigin = url.origin === self.location.origin;
 
-  // Pages: network first so deploys and links are always fresh; the last good shell is the offline fallback.
+  // Pages: the saved app shell opens at once (so a sleeping server never leaves a blank screen) and a fresh copy is fetched behind the
+  // scenes for next time. The shell only points at hashed files, so an older copy still works after a deploy.
   if (req.mode === 'navigate') {
-    e.respondWith(fetch(req).then(res => { if (sameOrigin && res.ok && !url.pathname.startsWith('/e/')) put(SHELL, '/index.html', res.clone()); return res; })
-      .catch(() => caches.match('/index.html').then(r => r || new Response('You are offline.', { status: 503 }))));
+    const fresh = fetch(req).then(res => { if (sameOrigin && res.ok && !url.pathname.startsWith('/e/')) put(SHELL, '/index.html', res.clone()); return res; }).catch(() => null);
+    e.respondWith(caches.match('/index.html').then(hit => (hit && !url.pathname.startsWith('/e/') ? (e.waitUntil(fresh), hit) : fresh.then(r => r || new Response('You are offline.', { status: 503 })))));
     return;
   }
   // Tickets (API may be on another origin): network first, remembered so a QR code still opens with no signal.

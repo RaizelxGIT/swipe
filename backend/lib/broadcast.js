@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const { HttpError } = require('./errors');
 const { rid } = require('./security');
 const { announcementEmail } = require('./mailTemplates');
-const { TIERS, tierById, hoursText, advanceText } = require('./tiers');
+const { TIERS, tierById, advanceText } = require('./tiers');
 
 const P = { projection: { _id: 0 } };
 const MAX_RECIPIENTS = 20000;
@@ -21,7 +21,6 @@ const VARIABLES = [
   { name: 'next_tier_requirement', label: 'What it takes to reach the next tier', example: '3 successful events, one with 100+ tickets', get: u => ((u.tier || 1) >= 5 ? 'You are already at the top tier' : tierById((u.tier || 1) + 1).requires) },
   { name: 'tickets_per_event', label: 'Tickets per event their tier allows', example: '500', get: u => tierById(u.tier || 1).maxTicketsPerEvent.toLocaleString('en-NG') },
   { name: 'max_ticket_price', label: 'Highest ticket price their tier allows', example: '₦25,000', get: u => '₦' + tierById(u.tier || 1).maxPrice.toLocaleString('en-NG') },
-  { name: 'max_refund_window', label: 'Longest refund deadline their tier allows', example: '14 days', get: u => hoursText(tierById(u.tier || 1).maxRefundCutoffHours) },
   { name: 'booking_window', label: 'How far ahead their tier can schedule events', example: '6 months', get: u => advanceText(tierById(u.tier || 1)) },
   { name: 'joined', label: 'Month they joined', example: 'March 2026', get: u => (u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-NG', { month: 'long', year: 'numeric', timeZone: 'Africa/Lagos' }) : '') },
   { name: 'events_hosted', label: 'Events they created', example: '4', needs: 'events', get: (u, x) => String(x.events.get(u.id)?.total || 0) },

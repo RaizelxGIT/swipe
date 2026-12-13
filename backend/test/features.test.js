@@ -204,22 +204,63 @@ test('checkout quote shows the fee only when fee passing is on', async () => {
   } finally { T.srv.app.config.paystackPassFees = false; }
 });
 
-/* ---------------- refund deadline range per tier ---------------- */
-test('refund deadline: organisers choose, inside the range of their tier', async () => {
-  const ranges = { 1: 7, 2: 14, 3: 30, 4: 60, 5: 60 };
-  for (const [tier, days] of Object.entries(ranges)) {
-    const h = await T.signup('Range ' + tier, { tier: Number(tier) });
-    const mk = hours => h.post('/api/host/events', T.eventBody({ publish: false, startsAt: T.future(3), refund: { enabled: true, cutoffHours: hours } }));
-    assert.equal((await mk(23)).status, 403, `tier ${tier}: under 24h refused`);
-    assert.equal((await mk(24)).status, 201, `tier ${tier}: 24h ok`);
-    assert.equal((await mk(days * 24)).status, 201, `tier ${tier}: ${days} days ok`);
-    const over = await mk(days * 24 + 1);
-    assert.equal(over.status, 403, `tier ${tier}: one hour over refused`);
-    assert.match(over.body.error, new RegExp(`up to ${days} days`));
+/* ---------------- refund policy: the organiser's choice, not tied to tiers ---------------- */
+test('refund policy: none, until the start, until the end, or a custom time, for every tier', async () => {
+  const local = d => new Date(d.getTime() + 3600000).toISOString().slice(0, 16); // Lagos wall clock, as the form sends it
+  for (const tier of [1, 2, 3, 4, 5]) {
+    const h = await T.signup('Policy ' + tier, { tier });
+    const mk = (refund, o = {}) => h.post('/api/host/events', T.eventBody({ publish: false, startsAt: T.future(10), refund, ...o }));
+    for (const mode of ['none', 'start', 'end']) assert.equal((await mk({ mode })).status, 201, `tier ${tier}: ${mode}`);
+    const r = await mk({ mode: 'end' });
+    const ev = (await h.get('/api/host/events/' + r.body.id)).body;
+    assert.equal(ev.refund.mode, 'end'); assert.equal(ev.refund.enabled, true);
+    assert.equal(new Date(ev.refundDeadline).getTime(), new Date(ev.endsAt).getTime(), 'until the end = the end time');
+    const none = (await h.get('/api/host/events/' + (await mk({ mode: 'none' })).body.id)).body;
+    assert.equal(none.refund.enabled, false); assert.equal(none.refundDeadline, null);
   }
+  const h = await T.signup('Custom Policy');
+  const mk = (refund, o = {}) => h.post('/api/host/events', T.eventBody({ publish: false, startsAt: T.future(10), endsAt: undefined, refund, ...o }));
+  const start = new Date(Date.now() + 10 * 86400000 + 3600000);
+  // custom needs a time, in the future, and not after the event ends (default length is 4 hours)
+  assert.equal((await mk({ mode: 'custom' })).status, 400);
+  assert.equal((await mk({ mode: 'custom', customAt: local(new Date(Date.now() - 86400000)) })).status, 400, 'in the past');
+  const late = await mk({ mode: 'custom', customAt: local(new Date(start.getTime() + 5 * 3600000)) });
+  assert.equal(late.status, 400); assert.match(late.body.error, /after the event ends/);
+  assert.equal((await mk({ mode: 'custom', customAt: local(new Date(start.getTime() - 2 * 86400000)) })).status, 201, 'two days before');
+  assert.equal((await mk({ mode: 'custom', customAt: local(new Date(start.getTime() + 2 * 3600000)) })).status, 201, 'during the event');
+  assert.equal((await mk({ mode: 'sometimes' })).status, 400);
+  // older clients that send { enabled, cutoffHours } keep working
+  assert.equal((await mk({ enabled: true, cutoffHours: 12 })).status, 201);
   const cfg = (await new T.Client().get('/api/config')).body;
-  assert.deepEqual(cfg.tiers.map(t => t.maxRefundCutoffHours), [168, 336, 720, 1440, 1440]);
-  assert.equal(cfg.tiers.every(t => t.minRefundCutoffHours === 24), true);
+  assert.equal(cfg.tiers.every(t => !('maxRefundCutoffHours' in t)), true, 'tiers no longer carry refund limits');
+});
+
+test('refund policy: once tickets are sold it can be extended but not shortened, and a moved event keeps it valid', async () => {
+  const local = d => new Date(d.getTime() + 3600000).toISOString().slice(0, 16);
+  const h = await T.signup('Policy Edit');
+  const ev = await T.createEvent(h, { startsAt: T.future(10), refund: { mode: 'start' } });
+  await T.buy(ev, 'Basic', 1, 'Policy Buyer');
+  const body = r => ({ ...T.eventBody(), startsAt: T.future(10), refund: r });
+  assert.equal((await h.put('/api/host/events/' + ev.id, body({ mode: 'none' }))).status, 409, 'cannot switch refunds off');
+  assert.equal((await h.put('/api/host/events/' + ev.id, body({ mode: 'custom', customAt: local(new Date(Date.now() + 5 * 86400000)) }))).status, 409, 'cannot make the deadline earlier');
+  assert.equal((await h.put('/api/host/events/' + ev.id, body({ mode: 'end' }))).status, 200, 'can extend to the end');
+  assert.equal((await h.put('/api/host/events/' + ev.id, body({ mode: 'start' }))).status, 409, 'and not back again');
+});
+
+test('refund policy: buyers can refund until the chosen time, and the organiser is not paid while refunds are open', async () => {
+  const h = await T.signup('Until End', { tier: 2 });
+  const ev = await T.createEvent(h, { refund: { mode: 'end' } });
+  const b = await T.buy(ev, 'Basic', 1, 'Late Refunder');
+  // the event is running (started, not ended): the refund is still allowed and the money is still held
+  await T.srv.cols.events.updateOne({ id: ev.id }, { $set: { startsAt: new Date(Date.now() - 3600000), endsAt: new Date(Date.now() + 3600000) } });
+  const fin = (await h.get('/api/host/finance')).body;
+  assert.equal(fin.balance.available, 0, 'held: refunds are still possible');
+  const t = (await b.client.get('/api/tickets/' + b.codes[0])).body;
+  assert.equal(t.refund.ok, true); assert.equal(t.event.refundPolicy.mode, 'end');
+  // after the event ends refunds close and the money is released
+  await T.srv.cols.events.updateOne({ id: ev.id }, { $set: { startsAt: new Date(Date.now() - 7200000), endsAt: new Date(Date.now() - 60000) } });
+  assert.equal((await b.client.get('/api/tickets/' + b.codes[0])).body.refund.ok, false);
+  assert.ok((await h.get('/api/host/finance')).body.balance.available > 0);
 });
 
 /* ---------------- event date limits ---------------- */
@@ -245,7 +286,7 @@ test('event dates: no past dates, and a booking horizon per tier', async () => {
   // limits endpoint feeds the date picker
   const lim = (await t1.get('/api/host/event-limits')).body;
   assert.equal(lim.tier.id, 1); assert.ok(Math.abs(new Date(lim.maxStartsAt) - (Date.now() + 60 * 86400000)) < 60000);
-  assert.deepEqual(lim.refund, { minHours: 24, maxHours: 168 });
+  assert.equal(lim.defaultEndHours, 4);
 });
 
 test('editing: dates are only re-checked when changed; moving into the past or too far ahead is refused', async () => {
@@ -351,4 +392,31 @@ test('alerts: KYC decision, tier change and payout decision are emailed', async 
   assert.ok(await T.waitFor(() => T.mailTo(org.email).some(x => /couldn.t verify/i.test(x.body.subject))));
   assert.equal((await admin.post(`/api/admin/organisers/${org.id}/tier`, { tier: 3, pinned: true })).status, 200);
   assert.ok(await T.waitFor(() => T.mailTo(org.email).some(x => /Established/.test(x.body.subject))));
+});
+
+/* ---------------- saved searches ---------------- */
+test('saved searches: per account, validated, merged from a device, capped', async () => {
+  const h = await T.signup('Presets');
+  assert.equal((await new T.Client().get('/api/presets')).status, 401);
+  const a = await h.post('/api/presets', { name: 'Lagos weekend', filters: { city: 'Lagos', when: 'weekend', free: '1' } });
+  assert.equal(a.status, 201); assert.match(a.body.preset.id, /^[a-f0-9]{12}$/);
+  assert.equal((await h.post('/api/presets', { name: 'lagos WEEKEND', filters: { city: 'Abuja' } })).status, 409, 'names are unique');
+  assert.equal((await h.post('/api/presets', { name: 'Empty', filters: {} })).status, 400, 'nothing to save');
+  assert.equal((await h.post('/api/presets', { name: 'Bad', filters: { category: 'nope' } })).status, 400);
+  assert.equal((await h.post('/api/presets', { name: 'Bad', filters: { from: '12/12/2026' } })).status, 400);
+  assert.equal((await h.post('/api/presets', { name: 'Bad', filters: { city: { $ne: 1 } } })).status, 400);
+  // merging what a device saved before logging in: duplicates and junk are skipped, ids are kept
+  const sync = await h.post('/api/presets/sync', { presets: [
+    { id: 'aaaaaaaaaaaa', name: 'From my phone', filters: { q: 'jazz' } }, { id: 'bbbbbbbbbbbb', name: 'Lagos weekend', filters: { q: 'x' } }, { name: '', filters: {} }, 'junk'] });
+  assert.equal(sync.status, 200);
+  assert.deepEqual(sync.body.presets.map(p => p.name).sort(), ['From my phone', 'Lagos weekend']);
+  // someone else's list is separate, and ids can't be used to delete another person's
+  const other = await T.signup('Other Presets');
+  assert.equal((await other.get('/api/presets')).body.presets.length, 0);
+  await other.del('/api/presets/aaaaaaaaaaaa');
+  assert.equal((await h.get('/api/presets')).body.presets.length, 2);
+  await h.del('/api/presets/aaaaaaaaaaaa');
+  assert.equal((await h.get('/api/presets')).body.presets.length, 1);
+  for (let i = 0; i < 12; i++) await h.post('/api/presets', { name: 'Extra ' + i, filters: { q: 'e' + i } });
+  assert.equal((await h.post('/api/presets', { name: 'One too many', filters: { q: 'z' } })).status, 409);
 });

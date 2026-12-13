@@ -38,6 +38,9 @@ function createRefunds({ cols, gateways, core, notify }) {
       await cols.refunds.insertOne({ id: rid(8), ref: 'RF-' + ticket.code, code: ticket.code, orderRef: order.ref, eventId: ticket.eventId, hostId: ticket.hostId, tierId: ticket.tierId, mode, unitKobo: order.unitPrice * 100, refundKobo: bd.refundKobo, ticketKobo: bd.ticketKobo, customerFeeKobo: bd.customerFeeKobo || 0, feeKobo: bd.feeKobo, status: bd.status, createdAt: now });
     } catch (e) { if (!e || e.code !== 11000) throw e; }
     if (order.unitPrice > 0) await core.ledgerAdd({ key: `refund:${ticket.code}`, hostId: ticket.hostId, eventId: ticket.eventId, orderRef: order.ref, type: 'refund', amountKobo: -bd.refundKobo });
+    // Swipe earns on tickets that stand. A refunded ticket (by the buyer, or because the event was cancelled) gives its share of the fee back.
+    const back = order.swipeFeeKobo > 0 && order.amountKobo > 0 ? Math.round((order.swipeFeeKobo * order.unitPrice * 100) / order.amountKobo) : 0;
+    if (back > 0) await core.ledgerAdd({ key: `feeback:${ticket.code}`, hostId: ticket.hostId, eventId: ticket.eventId, orderRef: order.ref, type: 'swipe_fee_reversal', amountKobo: back });
   }
 
   // mode: 'buyer' (checks the window and that the ticket is unused) or 'organizer' (event cancelled: refund in full).
@@ -84,14 +87,15 @@ function createRefunds({ cols, gateways, core, notify }) {
     const [tickets, orders] = await Promise.all([cols.tickets.find({ eventId: event.id, refundState: null }, P).toArray(), cols.orders.find({ eventId: event.id, status: 'paid' }, P).toArray()]);
     const byRef = Object.fromEntries(orders.map(o => [o.ref, o]));
     // refundKobo = everything sent back to buyers: ticket prices + the processing fees buyers paid on top.
-    let refundKobo = 0, ticketKobo = 0, customerFeeKobo = 0, feeKobo = 0, paid = 0, free = 0;
+    let refundKobo = 0, ticketKobo = 0, customerFeeKobo = 0, feeKobo = 0, paid = 0, free = 0, swipeBackKobo = 0;
     for (const t of tickets) {
       const o = byRef[t.orderRef];
       if (!o || o.unitPrice === 0) { free++; continue; }
       const bd = refundBreakdown({ unitKobo: o.unitPrice * 100, orderAmountKobo: o.amountKobo, orderFeeKobo: o.feeKobo, orderCustomerFeeKobo: o.customerFeeKobo, mode: 'organizer' });
       refundKobo += bd.refundKobo; ticketKobo += bd.ticketKobo; customerFeeKobo += bd.customerFeeKobo; feeKobo += bd.organizerCostKobo; paid++;
+      if (o.swipeFeeKobo > 0 && o.amountKobo > 0) swipeBackKobo += Math.round((o.swipeFeeKobo * o.unitPrice * 100) / o.amountKobo);
     }
-    return { tickets: tickets.length, paidTickets: paid, freeTickets: free, refundKobo, ticketKobo, customerFeeKobo, feeKobo };
+    return { tickets: tickets.length, paidTickets: paid, freeTickets: free, refundKobo, ticketKobo, customerFeeKobo, feeKobo, swipeBackKobo };
   }
 
   async function processCancellationRefunds(eventId) {

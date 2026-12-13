@@ -7,7 +7,13 @@ import { copyText } from '../lib/image.js';
 import { eventLink } from '../lib/format.js';
 import { useToast } from '../toast.jsx';
 
-export const Loading = () => <p className="empty" role="status">Loading…</p>;
+// A page-shaped placeholder instead of a bare word: the layout is already there while the data arrives.
+export const Loading = () => (
+  <div className="skelpage" role="status" aria-label="Loading">
+    <i className="sk" style={{ width: '46%', height: 30 }} /><i className="sk" style={{ width: '70%', height: 16, marginTop: 12 }} />
+    <div className="skgrid"><i className="sk card" /><i className="sk card" /><i className="sk card" /><i className="sk card" /></div>
+  </div>
+);
 export const ErrorNote = ({ error }) => <p className="empty">{error?.message || 'Something went wrong.'} <Link to="/">Back to events</Link></p>;
 export const Pill = ({ tone = '', children }) => <span className={`pill ${tone}`.trim()}>{children}</span>;
 export const StatCard = ({ value, label, sub }) => (

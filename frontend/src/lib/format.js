@@ -38,3 +38,6 @@ export function icsFor(e, url) {
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Swipe//Events//EN', 'BEGIN:VEVENT', `UID:${e.id}@swipe`, `DTSTAMP:${z(Date.now())}`, `DTSTART:${z(e.startsAt)}`, `DTEND:${z(e.endsAt)}`,
     `SUMMARY:${esc(e.title)}`, `LOCATION:${esc([e.venue, e.address, e.city].filter(Boolean).join(', '))}`, `DESCRIPTION:${esc('Your ticket: ' + url)}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
 }
+
+// "until the event starts" / "until the event ends" / "until Sat 20 Dec, 5:00 PM" for a refund policy
+export const refundWhen = (policy, deadline) => (!policy ? 'not offered' : policy.mode === 'start' ? 'until the event starts' : policy.mode === 'end' ? 'until the event ends' : `until ${fmtDate(deadline)}`);

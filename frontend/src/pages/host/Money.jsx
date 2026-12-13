@@ -57,8 +57,8 @@ export default function Money() {
           <h2 style={{ marginBottom: 14 }}>Earnings by event</h2>
           {d.events.length ? (
             <>
-              <div className="tablewrap"><table><thead><tr><th>Event</th><th>Earned</th><th>Available</th><th>Release</th></tr></thead><tbody>
-                {d.events.map(e => <tr key={e.eventId}><td><strong>{e.title}</strong>{e.status === 'cancelled' ? <> <span className="pill bad">Cancelled</span></> : null}</td><td>{money(e.net)}</td><td>{money(Math.max(0, e.released))}</td><td className="note" style={{ whiteSpace: 'normal' }}>{e.note}</td></tr>)}
+              <div className="tablewrap"><table><thead><tr><th>Event</th><th>After fees</th><th>Swipe fee</th><th>Available</th><th>Release</th></tr></thead><tbody>
+                {d.events.map(e => <tr key={e.eventId}><td><strong>{e.title}</strong>{e.status === 'cancelled' ? <> <span className="pill bad">Cancelled</span></> : null}</td><td>{money(e.net)}</td><td>{money(e.swipeFee)}</td><td>{money(Math.max(0, e.released))}</td><td className="note" style={{ whiteSpace: 'normal' }}>{e.note}</td></tr>)}
               </tbody></table></div>
               <p className="note" style={{ marginTop: 8 }}>Earned = ticket sales minus refunds and the payment processing fees.</p>
             </>
@@ -87,7 +87,7 @@ export default function Money() {
 // What you owe after cancelling an event, and how to pay it.
 function DebtPanel({ debt, onDone }) {
   const toast = useToast();
-  const { data: d } = useAsync(() => api('/api/host/debt'), [debt]);
+  const { data: d } = useAsync(() => api('/api/host/debt'), [debt], { cache: false });
   const [other, setOther] = useState(false);
   const [amount, setAmount] = useState('');
   const [gateway, setGateway] = useState('');

@@ -20,14 +20,28 @@ module.exports = function hostRoutes(app) {
     return e;
   }
 
-  // The organiser picks the deadline (hours before the event starts). The allowed range depends on their tier and is checked
-  // by assertWithinTier: tier 1 is 24 hours to 7 days, tier 2 up to 14 days, tier 3 up to 30 days, tiers 4 and 5 up to 60 days.
+  // Refund policy: the organiser chooses, and it has nothing to do with their tier.
+  //   none    no refunds
+  //   start   buyers can cancel until the event starts
+  //   end     buyers can cancel until the event ends
+  //   custom  until an exact time the organiser picks (must fall between now and the end of the event)
+  //   hours   older events only: N hours before the start
   function parseRefund(raw) {
     const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    if (r.enabled !== true) return { enabled: false, cutoffHours: null };
-    return { enabled: true, cutoffHours: int(r.cutoffHours, { min: 0, max: 8760, name: 'Refund deadline' }) };
+    const mode = r.mode === undefined ? (r.enabled === true ? 'hours' : 'none') : oneOf(r.mode, ['none', 'start', 'end', 'custom', 'hours'], 'Refund policy');
+    if (mode === 'none') return { enabled: false, mode, cutoffHours: null, customAt: null };
+    if (mode === 'start') return { enabled: true, mode, cutoffHours: 0, customAt: null };
+    if (mode === 'end') return { enabled: true, mode, cutoffHours: null, customAt: null };
+    if (mode === 'hours') return { enabled: true, mode, cutoffHours: int(r.cutoffHours, { min: 0, max: 8760, name: 'Refund deadline' }), customAt: null };
+    return { enabled: true, mode, cutoffHours: null, customAt: when(r.customAt, 'Refund deadline') };
   }
-  const sameRefund = (a, b) => !!a && !!b && !!a.enabled === !!b.enabled && (a.cutoffHours ?? null) === (b.cutoffHours ?? null);
+  const sameRefund = (a, b) => !!a && !!b && !!a.enabled === !!b.enabled && (a.mode || 'hours') === (b.mode || 'hours') && (a.cutoffHours ?? null) === (b.cutoffHours ?? null) && (a.customAt ? new Date(a.customAt).getTime() : null) === (b.customAt ? new Date(b.customAt).getTime() : null);
+  // A custom refund time has to make sense for this event: it can't be in the past (when newly chosen) and can't run past the end of the event.
+  function assertRefundFits(refund, endsAt, { changed }) {
+    if (!refund.enabled || refund.mode !== 'custom') return;
+    if (refund.customAt > endsAt) throw new HttpError(400, 'The refund deadline can’t be after the event ends. Pick a time before the end, or choose “until the event ends”.');
+    if (changed && refund.customAt <= new Date()) throw new HttpError(400, 'That refund deadline has already passed. Pick a time in the future.');
+  }
   function parseEvent(b) {
     const startsAt = when(b.startsAt, 'Start time');
     const endsAt = b.endsAt ? when(b.endsAt, 'End time') : new Date(startsAt.getTime() + 4 * 3600000);
@@ -69,14 +83,14 @@ module.exports = function hostRoutes(app) {
   const ownerEvent = (e, tiers) => ({
     id: e.id, title: e.title, description: e.description, category: e.category, categoryLabel: CATEGORY_LABEL[e.category], venue: e.venue, address: e.address,
     city: e.city, startsAt: e.startsAt, endsAt: e.endsAt, imageId: e.imageId || null, imageUrl: e.imageId ? `/img/${e.imageId}` : null, status: e.status, views: e.views || 0, createdAt: e.createdAt,
-    refund: e.refund || { enabled: false, cutoffHours: null }, refundDeadline: refundDeadline(e), cancelledAt: e.cancelledAt || null,
+    refund: e.refund ? { enabled: !!e.refund.enabled, mode: e.refund.mode || (e.refund.enabled ? 'hours' : 'none'), cutoffHours: e.refund.cutoffHours ?? null, customAt: e.refund.customAt || null } : { enabled: false, mode: 'none', cutoffHours: null, customAt: null }, refundDeadline: refundDeadline(e), cancelledAt: e.cancelledAt || null,
     tiers: tiers ? tiers.map(t => ({ id: t.id, name: t.name, description: t.description || '', price: t.price, capacity: t.capacity, sold: t.sold })) : undefined
   });
 
-  // What this organiser may pick on the event form: the earliest and latest start, and the range for the refund deadline.
+  // What this organiser may pick on the event form: the earliest and latest start.
   router.get('/api/host/event-limits', auth, async ctx => {
     const tier = userTier(ctx), now = new Date();
-    return { now, minStartsAt: now, maxStartsAt: latestStart(tier, now), tier: publicTier(tier), refund: { minHours: tier.minRefundCutoffHours, maxHours: tier.maxRefundCutoffHours } };
+    return { now, minStartsAt: now, maxStartsAt: latestStart(tier, now), tier: publicTier(tier), defaultEndHours: 4 };
   });
 
   /* ----- images ----- */
@@ -118,7 +132,8 @@ module.exports = function hostRoutes(app) {
     const rawTiers = ctx.body.tiers;
     if (!Array.isArray(rawTiers) || rawTiers.length < 1 || rawTiers.length > 10) throw new HttpError(400, 'Add between 1 and 10 ticket types');
     const tierInputs = rawTiers.map(t => parseTier(t && typeof t === 'object' ? t : {}));
-    assertWithinTier(userTier(ctx), { ticketTypes: tierInputs, refund: f.refund });
+    assertWithinTier(userTier(ctx), { ticketTypes: tierInputs });
+    assertRefundFits(f.refund, f.endsAt, { changed: true });
     const publish = ctx.body.publish === true;
     if (publish) await assertCanGoLive(ctx);
     const imageId = await checkImage(ctx, ctx.body.imageId);
@@ -142,13 +157,14 @@ module.exports = function hostRoutes(app) {
     const f = parseEvent(ctx.body);
     // The date and the refund deadline are only re-checked when they change, so an old event can still be edited (a new description, say).
     if (Math.floor(f.startsAt.getTime() / 60000) !== Math.floor(new Date(e.startsAt).getTime() / 60000)) assertStartAllowed(userTier(ctx), f.startsAt);
-    if (!sameRefund(e.refund, f.refund)) assertWithinTier(userTier(ctx), { refund: f.refund });
+    assertRefundFits(f.refund, f.endsAt, { changed: !sameRefund(e.refund, f.refund) });
     const sold = await cols.tickets.countDocuments({ eventId: e.id });
     if (sold) {
       // Buyers bought under these terms: the date can't move earlier and refunds can't get stricter.
       if (f.startsAt < e.startsAt) throw new HttpError(409, 'Tickets are already sold, so the event can’t move to an earlier time.');
-      const old = e.refund || { enabled: false };
-      if (old.enabled && (!f.refund.enabled || f.refund.cutoffHours > old.cutoffHours)) throw new HttpError(409, 'Tickets are already sold under your refund policy. You can extend the refund window but not shorten it.');
+      // ...and refunds can't be taken away or made shorter (the deadline can move later, never earlier).
+      const was = refundDeadline(e), now = refundDeadline({ startsAt: f.startsAt, endsAt: f.endsAt, refund: f.refund });
+      if (was && (!now || now < was)) throw new HttpError(409, 'Tickets are already sold under your refund policy. You can extend the refund deadline but not shorten it or turn refunds off.');
     }
     const set = { ...f, updatedAt: new Date() };
     if ('imageId' in ctx.body) set.imageId = await checkImage(ctx, ctx.body.imageId);
@@ -189,7 +205,7 @@ module.exports = function hostRoutes(app) {
     if (e.status === 'cancelled') throw new HttpError(409, 'This event is already cancelled.');
     if (e.endsAt < new Date()) throw new HttpError(409, 'This event has already taken place.');
     const p = await refunds.previewCancel(e);
-    return { tickets: p.tickets, paidTickets: p.paidTickets, freeTickets: p.freeTickets, refundTotal: p.refundKobo / 100, ticketTotal: p.ticketKobo / 100, feesRefunded: p.customerFeeKobo / 100, processingFee: p.feeKobo / 100 };
+    return { tickets: p.tickets, paidTickets: p.paidTickets, freeTickets: p.freeTickets, refundTotal: p.refundKobo / 100, ticketTotal: p.ticketKobo / 100, feesRefunded: p.customerFeeKobo / 100, processingFee: p.feeKobo / 100, swipeFeeBack: p.swipeBackKobo / 100 };
   });
   router.post('/api/host/events/:id/cancel', auth, async ctx => {
     limit(ctx, 'cancel', 10, 3600000, ctx.user.id);
@@ -254,11 +270,13 @@ module.exports = function hostRoutes(app) {
       cols.tickets.find({ eventId: e.id }, P).toArray(),
       cols.refunds.find({ eventId: e.id }, P).toArray()
     ]);
+    // Swipe's fee on this event right now (it shrinks as tickets are refunded and is zero if the event is cancelled)
+    const swipeKobo = -(await cols.ledger.find({ eventId: e.id, type: { $in: ['swipe_fee', 'swipe_fee_reversal'] } }, P).toArray()).reduce((s, x) => s + x.amountKobo, 0);
     const tierName = Object.fromEntries(tiers.map(t => [t.id, t.name]));
     const recent = [...orders].sort((a, b) => b.paidAt - a.paidAt).slice(0, 8).map(o => ({ name: o.name, tier: tierName[o.tierId] || 'Ticket', quantity: o.quantity, amount: o.amountKobo / 100, at: o.paidAt }));
     const views = e.views || 0;
     return {
-      event: ownerEvent(e), totals: stats.totals(tiers, orders, tickets, refs), tiers: stats.tierStats(tiers, orders, tickets, refs),
+      event: ownerEvent(e), totals: { ...stats.totals(tiers, orders, tickets, refs), swipeFee: swipeKobo / 100 }, tiers: stats.tierStats(tiers, orders, tickets, refs),
       salesByDay: stats.salesByDay(orders, 30), recent, views, conversion: views ? Math.min(100, Math.round((orders.length / views) * 1000) / 10) : 0,
       refundsPending: refs.filter(r => r.status === 'pending' || r.status === 'manual').length, refundsFailed: refs.filter(r => r.status === 'failed').length
     };

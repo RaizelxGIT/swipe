@@ -4,7 +4,7 @@ import { useAsync } from '../../hooks.js';
 import { Link, useNavigate } from '../../router.jsx';
 import { useSession } from '../../session.jsx';
 import { useToast } from '../../toast.jsx';
-import { daysText, fmtDate, money } from '../../lib/format.js';
+import { fmtDate, money } from '../../lib/format.js';
 import { prepImage } from '../../lib/image.js';
 import { ErrorNote, Loading } from '../../components/ui.jsx';
 import SelfieCheck from '../../components/SelfieCheck.jsx';
@@ -45,7 +45,6 @@ export default function Account() {
             <dt>Tickets per event</dt><dd>Up to {t.maxTicketsPerEvent.toLocaleString('en-NG')}</dd>
             <dt>Price per ticket</dt><dd>Up to {money(t.maxPrice)}</dd>
             <dt>Live events</dt><dd>{d.usage.liveEvents} of {t.maxLiveEvents}</dd>
-            <dt>Refund deadline you can set</dt><dd>{daysText(t.minRefundCutoffHours)} to {daysText(t.maxRefundCutoffHours)} before the event</dd>
             <dt>Schedule events up to</dt><dd>{t.maxAdvanceText} ahead</dd>
             <dt>You get paid</dt><dd>{t.payout}</dd>
           </dl>
@@ -60,9 +59,9 @@ export default function Account() {
         <div className="panel"><h2>Identity verification</h2><Kyc d={d} onDone={reload} /></div>
         <div className="panel" id="payout"><h2>Payout bank account</h2><PayoutAccount account={d.payoutAccount} onDone={reload} /></div>
         <div className="panel"><h2>All tiers</h2>
-          <div className="tablewrap" style={{ border: 0, padding: 0 }}><table className="ladder"><thead><tr><th>Tier</th><th>Tickets / event</th><th>Max price</th><th>Live events</th><th>Refund deadline</th><th>Schedule ahead</th><th>Payout</th><th>How to unlock</th></tr></thead><tbody>
+          <div className="tablewrap" style={{ border: 0, padding: 0 }}><table className="ladder"><thead><tr><th>Tier</th><th>Tickets / event</th><th>Max price</th><th>Live events</th><th>Schedule ahead</th><th>Payout</th><th>How to unlock</th></tr></thead><tbody>
             {d.tiers.map(x => (
-              <tr key={x.id} className={x.id === t.id ? 'cur' : ''}><td><strong>{x.id} · {x.name}</strong></td><td>{x.maxTicketsPerEvent.toLocaleString('en-NG')}</td><td>{money(x.maxPrice)}</td><td>{x.maxLiveEvents}</td><td>{daysText(x.minRefundCutoffHours)} to {daysText(x.maxRefundCutoffHours)}</td><td>{x.maxAdvanceText}</td><td style={{ whiteSpace: 'normal', minWidth: 200 }}>{x.payout}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}>{x.requires}</td></tr>
+              <tr key={x.id} className={x.id === t.id ? 'cur' : ''}><td><strong>{x.id} · {x.name}</strong></td><td>{x.maxTicketsPerEvent.toLocaleString('en-NG')}</td><td>{money(x.maxPrice)}</td><td>{x.maxLiveEvents}</td><td>{x.maxAdvanceText}</td><td style={{ whiteSpace: 'normal', minWidth: 200 }}>{x.payout}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}>{x.requires}</td></tr>
             ))}</tbody></table></div>
         </div>
       </div>

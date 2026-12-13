@@ -442,7 +442,7 @@ body.nobar .install{bottom:calc(86px + var(--sab))}
 .unitrow{display:grid;grid-template-columns:1fr auto;gap:10px}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
 .varchip{border:1px dashed var(--line);background:#fff;border-radius:99px;padding:6px 12px;font-size:.82rem;font-family:ui-monospace,Menlo,monospace;cursor:pointer}
-.varchip:hover{border-color:var(--acc);color:var(--acc)}
+.varchip:hover{border-color:var(--ink);color:var(--ink)}
 .mailprev{background:var(--wash);border-radius:14px;padding:14px 16px;white-space:pre-wrap;line-height:1.5}
 
 /* =====================================================================
@@ -455,17 +455,17 @@ img{max-width:100%}
 
 /* ----- nav underline: slides in from the left on hover/focus and when a page is active, sweeps out to the right when you leave ----- */
 .top nav a:not(.btn),.top nav .linkbtn{position:relative;padding:8px 2px;color:var(--mut)}
-.top nav a:not(.btn)::after,.top nav .linkbtn::after{content:"";position:absolute;left:0;right:0;bottom:1px;height:2.5px;border-radius:3px;background:linear-gradient(90deg,var(--acc),#6d86ff);transform:scaleX(0);transform-origin:right center;transition:transform .38s var(--spring)}
+.top nav a:not(.btn)::after,.top nav .linkbtn::after{content:"";position:absolute;left:0;right:0;bottom:1px;height:2.5px;border-radius:3px;background:var(--ink);transform:scaleX(0);transform-origin:right center;transition:transform .38s var(--spring)}
 .top nav a:not(.btn):hover::after,.top nav a:not(.btn):focus-visible::after,.top nav .linkbtn:hover::after,.top nav .linkbtn:focus-visible::after{transform:scaleX(1);transform-origin:left center}
 .top nav a:not(.btn).on{color:var(--ink)}
 .top nav a:not(.btn).on::after{transform:scaleX(1);transform-origin:left center;animation:underline-in .5s var(--spring)}
 .top nav a:not(.btn):focus-visible,.top nav .linkbtn:focus-visible{outline:none}
 @keyframes underline-in{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 /* phone tab bar: the active tab's bar grows out of the middle and its icon lifts */
-.tabbar a::before{content:"";position:absolute;top:-6px;left:50%;width:0;height:3px;border-radius:0 0 4px 4px;background:var(--acc);transform:translateX(-50%);transition:width .35s var(--spring)}
+.tabbar a::before{content:"";position:absolute;top:-6px;left:50%;width:0;height:3px;border-radius:0 0 4px 4px;background:var(--ink);transform:translateX(-50%);transition:width .35s var(--spring)}
 .tabbar a.on::before{width:28px;top:-6px;animation:none}
 .tabbar a svg{transition:transform .3s var(--spring),color .2s}
-.tabbar a.on{color:var(--acc)}
+.tabbar a.on{color:var(--ink)}
 .tabbar a.on svg{transform:translateY(-2px) scale(1.1)}
 
 /* ----- depth ----- */
@@ -493,7 +493,7 @@ img{max-width:100%}
   /* floating, frosted tab bar */
   .tabbar{left:12px;right:12px;bottom:calc(10px + var(--sab));border:1px solid rgba(10,10,10,.06);border-radius:28px;padding:6px;background:rgba(255,255,255,.80);backdrop-filter:saturate(1.7) blur(22px);-webkit-backdrop-filter:saturate(1.7) blur(22px);box-shadow:0 14px 40px -12px rgba(10,10,10,.32),0 2px 6px rgba(10,10,10,.06)}
   .tabbar a{min-height:56px;border-radius:22px;font-size:.72rem;transition:background .25s,transform .15s}
-  .tabbar a.on{background:var(--accbg)}
+  .tabbar a.on{background:var(--wash)}
   .tabbar a:active{transform:scale(.95);background:var(--wash)}
   .mtop{padding-left:16px;padding-right:16px}
   .mtop .who{width:40px;height:40px;box-shadow:0 6px 14px -8px rgba(10,10,10,.6)}
@@ -532,3 +532,56 @@ img{max-width:100%}
   .ticket{border-radius:28px}
   .verifybar{padding:10px 14px}
 }
+
+
+/* ----- filter sheet: a compact bottom sheet that leaves the page visible, with one-line scrolling chip rows ----- */
+.sheet.compact{max-height:min(72dvh,600px)}
+.sheet.compact .sb{padding-top:2px}
+.sheet.compact .fgroup{margin-bottom:14px}
+.wrapchips.scroll{flex-wrap:nowrap;overflow-x:auto;margin:0 -16px;padding:2px 16px 6px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.wrapchips.scroll::-webkit-scrollbar{display:none}
+.wrapchips.scroll .chip{flex:none}
+.savebar{display:flex;gap:8px}
+.savebar input{flex:1;min-width:0}
+
+/* ----- date and time fields on phones: iOS collapses empty ones and centres the text, Android lets them overflow ----- */
+input[type=datetime-local],input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;display:block;width:100%;min-width:0;max-width:100%;min-height:50px;height:50px;padding:0 14px;text-align:left;line-height:normal;background-color:var(--card);color:var(--ink)}
+input[type=datetime-local]::-webkit-date-and-time-value,input[type=date]::-webkit-date-and-time-value,input[type=time]::-webkit-date-and-time-value{text-align:left;min-height:1.4em;margin:0}
+input[type=datetime-local]::-webkit-datetime-edit,input[type=date]::-webkit-datetime-edit{padding:0}
+input[type=datetime-local]::-webkit-calendar-picker-indicator,input[type=date]::-webkit-calendar-picker-indicator{opacity:.6;margin-left:6px;cursor:pointer}
+.when-echo{font-size:.86rem;color:var(--mut);margin:-4px 0 0}
+.when-echo b{color:var(--ink);font-weight:600}
+@media (max-width:599px){.two{grid-template-columns:1fr!important}}
+
+/* ----- refund policy picker ----- */
+.policies{display:grid;gap:10px}
+.policy{display:flex;gap:12px;align-items:flex-start;text-align:left;width:100%;padding:14px 16px;border:1.5px solid var(--line);border-radius:18px;background:var(--card);cursor:pointer;min-height:64px}
+.policy .dot{flex:none;width:22px;height:22px;border-radius:50%;border:2px solid var(--line);margin-top:2px;display:grid;place-items:center;transition:border-color .2s,background .2s}
+.policy.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink) inset}
+.policy.on .dot{border-color:var(--ink);background:var(--ink)}
+.policy.on .dot::after{content:"";width:8px;height:8px;border-radius:50%;background:#fff}
+.policy b{display:block;font-weight:700}
+.policy span{display:block;color:var(--mut);font-size:.88rem;margin-top:2px}
+
+.savedchip{display:inline-flex;align-items:center;gap:2px;padding:0 4px 0 0;min-height:42px;border:1px solid var(--line);border-radius:99px;background:var(--card);flex:none}
+.savedchip>button:first-child{border:0;background:none;padding:0 6px 0 14px;min-height:40px;font:inherit;font-weight:600;display:inline-flex;gap:6px;align-items:center;cursor:pointer;color:var(--ink)}
+.savedchip .x{border:0;background:var(--wash);width:30px;height:30px;border-radius:50%;display:grid;place-items:center;cursor:pointer;font-size:1.05rem;line-height:1;color:var(--mut)}
+.savedchip.on{background:var(--ink);border-color:var(--ink)}
+.savedchip.on>button:first-child{color:#fff}
+.savedchip.on .x{background:rgba(255,255,255,.18);color:#fff}
+
+.monthbars{display:grid;gap:10px}
+.mb{display:grid;grid-template-columns:78px 1fr auto;gap:10px;align-items:center;font-size:.9rem}
+.mb i{display:block;height:12px;border-radius:99px;background:var(--ink)}
+.mb span{color:var(--mut)}
+
+/* ----- loading: shimmering placeholders and the wake-up notice ----- */
+.sk{display:block;border-radius:12px;background:linear-gradient(100deg,var(--wash) 30%,#fff 50%,var(--wash) 70%);background-size:300% 100%;animation:shimmer 1.3s linear infinite}
+@keyframes shimmer{from{background-position:100% 0}to{background-position:0 0}}
+.skelpage{padding:8px 0}
+.skgrid{display:grid;gap:14px;margin-top:22px;grid-template-columns:1fr}
+.sk.card{height:150px;border-radius:22px}
+@media (min-width:700px){.skgrid{grid-template-columns:repeat(2,1fr)}}
+.wakebar{margin:0;border-radius:0;display:flex;gap:10px;justify-content:center;align-items:center;text-align:center;font-size:.9rem}
+.wakedot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--ink);animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{transform:scale(.55);opacity:.4}}

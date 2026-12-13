@@ -12,6 +12,7 @@ const { createNotifier } = require('./notify');
 const { createOtp } = require('./otp');
 const { createBroadcasts } = require('./broadcast');
 const { createFinance } = require('./finance');
+const { createPlatform } = require('./platform');
 
 function buildApp({ config, cols, paystack, interswitch, google, mailer: injectedMailer }) {
   const router = new Router();
@@ -23,11 +24,12 @@ function buildApp({ config, cols, paystack, interswitch, google, mailer: injecte
   const refunds = createRefunds({ cols, gateways, core, notify });
   const otp = createOtp({ cols, secret: config.dataKey });
   const finance = createFinance({ cols, gateways, config, notify });
+  const platform = createPlatform({ cols });
   const broadcasts = createBroadcasts({ cols, mailer, config, secret: config.dataKey });
   const vault = createVault(config.dataKey);
   const isSecure = req => config.isProd || !!req.socket.encrypted || (config.trustProxy && req.headers['x-forwarded-proto'] === 'https');
   const app = {
-    config, cols, core, router, limiter, paystack, interswitch, gateways, google, refunds, vault, mailer, notify, otp, broadcasts, finance,
+    config, cols, core, router, limiter, paystack, interswitch, gateways, google, refunds, vault, mailer, notify, otp, broadcasts, finance, platform,
     cookieName: secure => (secure ? '__Host-sid' : 'sid'),
     tokenFrom(req) { const c = parseCookies(req.headers.cookie); return c['__Host-sid'] || c.sid || null; },
     // Public address of the website (front end). Used for Paystack's return URL and share links.
@@ -46,6 +48,7 @@ function buildApp({ config, cols, paystack, interswitch, google, mailer: injecte
   require('../routes/host')(app);
   require('../routes/account')(app);
   require('../routes/debt')(app);
+  require('../routes/presets')(app);
   require('../routes/admin')(app);
   const handler = createHandler({
     router, publicDir: config.frontendDist || null, corsOrigins: new Set(config.corsOrigins || []), sameSite: config.cookieSameSite === 'none' ? 'None' : 'Lax', trustProxy: config.trustProxy, isSecure, limiter, globalLimit: 600 * (config.limitScale || 1),

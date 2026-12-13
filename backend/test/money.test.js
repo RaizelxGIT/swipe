@@ -18,14 +18,12 @@ const liveness = async (c, o = {}) => {
 const kycPost = async (c, o = {}) => { const { liveOverride, ...rest } = o; const l = await liveness(c, liveOverride); const { _status, ...ev } = l; return c.post('/api/host/kyc', { ...kyc(rest), ...ev }); };
 const kyc = (o = {}) => ({ legalName: 'Kyc Organiser Obi', dob: '1990-04-01', phone: '+2348012345678', idType: 'passport', idNumber: 'a1234567', addressLine: '5 Marina Road', city: 'Lagos', state: 'Lagos', idImage: PNG, ...o });
 
-test('Starter limits: 50 tickets, ₦4,000, 24h refund cutoff, 3 live events', async () => {
+test('Starter limits: 50 tickets, ₦4,000, 3 live events', async () => {
   const h = await T.signup('Starter One');
   const bad = async (o, re) => { const r = await h.post('/api/host/events', T.eventBody(o)); assert.equal(r.status, 403, JSON.stringify(r.body)); assert.match(r.body.error, re); assert.equal(r.body.upgrade, true); };
   await bad({ tiers: [{ name: 'Aa', price: 100, capacity: 51 }] }, /up to 50 tickets.*Verify your identity/);
   await bad({ tiers: [{ name: 'Aa', price: 4001, capacity: 10 }] }, /₦4,000 per ticket/);
-  await bad({ refund: { enabled: true, cutoffHours: 12 } }, /at least 1 day \(24 hours\)/);
-  await bad({ refund: { enabled: true, cutoffHours: 200 } }, /up to 7 days/);
-  assert.equal((await h.post('/api/host/events', T.eventBody({ publish: false, refund: { enabled: true, cutoffHours: 100 } }))).status, 201, 'any hour count inside the tier range is fine');
+  assert.equal((await h.post('/api/host/events', T.eventBody({ publish: false, refund: { enabled: true, cutoffHours: 100 } }))).status, 201);
   assert.equal((await h.post('/api/host/events', T.eventBody({ refund: { enabled: true, cutoffHours: -1 } }))).status, 400);
   assert.equal((await h.post('/api/host/events', T.eventBody({ tiers: [{ name: 'Aa', price: 4000, capacity: 30 }, { name: 'Bb', price: 0, capacity: 20 }], refund: { enabled: false } }))).status, 201);
   const e2 = await T.createEvent(h), e3 = await T.createEvent(h);
@@ -58,7 +56,7 @@ test('buyer refund: window, fee deducted, Paystack called with a safe reference,
   const d = (await host.get(`/api/host/events/${ev.id}/dashboard`)).body;
   assert.equal(d.totals.ticketsSold, 1); assert.equal(d.totals.refundedTickets, 1); assert.equal(d.totals.revenue, 4110);
   const ledger = (await T.srv.cols.ledger.find({ eventId: ev.id }).toArray()).reduce((s, x) => s + x.amountKobo, 0);
-  assert.equal(ledger, 778000 - 389000);
+  assert.equal(ledger, 778000 - 40000 - 389000 + 20000, 'sale, Swipe fee on both tickets, refund, and the fee on the refunded ticket handed back');
   assert.equal((await host.post(`/api/host/events/${ev.id}/scan`, { code: c1 })).body.status, 'refunded');
   assert.equal((await host.post(`/api/host/events/${ev.id}/scan`, { code: c2 })).body.status, 'valid');
   const used = await b.client.post(`/api/tickets/${c2}/refund`, { email: b.email });
@@ -70,7 +68,7 @@ test('buyer refund: window, fee deducted, Paystack called with a safe reference,
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: false } })).status, 409);
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, startsAt: T.future(1) })).status, 409);
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 24 } })).status, 200);
-  assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 12 } })).status, 403, 'below the 24 hour minimum');
+  assert.equal((await host.put('/api/host/events/' + ev.id, { ...base, refund: { enabled: true, cutoffHours: 12 } })).status, 200, 'closing 12 hours before the start is a later deadline than 24, so it extends the window');
 });
 
 test('refunds: free tickets, closed window, no-refund events, and Paystack failures', async () => {
@@ -213,7 +211,7 @@ test('payouts: Starter waits for the event to end; payout account, requests, adm
   const ev = await T.createEvent(host);
   await T.buy(ev, 'Basic', 2, 'Payer One');
   let fin = (await host.get('/api/host/finance')).body;
-  assert.equal(fin.balance.available, 0); assert.equal(fin.balance.locked, 7780); assert.match(fin.events[0].note, /after the event ends/);
+  assert.equal(fin.balance.available, 0); assert.equal(fin.balance.locked, 7380); assert.match(fin.events[0].note, /after the event ends/);
   assert.equal((await host.post('/api/host/payouts', { amount: 1000 })).status, 400, 'no payout account yet');
   assert.equal((await host.post('/api/host/payout-account', { bankCode: '058', accountNumber: '123' })).status, 400);
   assert.equal((await host.post('/api/host/payout-account', { bankCode: '058', accountNumber: '0000000000' })).status, 400);
@@ -223,11 +221,11 @@ test('payouts: Starter waits for the event to end; payout account, requests, adm
   assert.ok(!JSON.stringify(await T.srv.cols.payoutAccounts.findOne({ userId: host.id })).includes('1111111111'), 'account number encrypted at rest');
   assert.equal((await host.post('/api/host/payouts', { amount: 1000 })).status, 409, 'event has not happened yet');
   await T.srv.cols.events.updateOne({ id: ev.id }, { $set: { startsAt: new Date(Date.now() - 6 * 3600000), endsAt: new Date(Date.now() - 3600000) } });
-  fin = (await host.get('/api/host/finance')).body; assert.equal(fin.balance.available, 7780);
+  fin = (await host.get('/api/host/finance')).body; assert.equal(fin.balance.available, 7380);
   assert.equal((await host.post('/api/host/payouts', { amount: 500 })).status, 400, 'minimum payout');
   const first = await host.post('/api/host/payouts', { amount: 5000 }); assert.equal(first.status, 201);
-  assert.equal((await host.post('/api/host/payouts', { amount: 3000 })).status, 409, 'only ₦2,780 left');
-  fin = (await host.get('/api/host/finance')).body; assert.equal(fin.balance.available, 2780); assert.equal(fin.balance.requested, 5000);
+  assert.equal((await host.post('/api/host/payouts', { amount: 3000 })).status, 409, 'only ₦2,380 left');
+  fin = (await host.get('/api/host/finance')).body; assert.equal(fin.balance.available, 2380); assert.equal(fin.balance.requested, 5000);
   assert.equal((await host.get('/api/admin/payouts')).status, 404);
   const q = (await admin.get('/api/admin/payouts')).body.items.find(p => p.id === first.body.id);
   assert.equal(q.amount, 5000); assert.equal(q.bank.accountNumber, '1111111111'); assert.equal(q.bank.accountName, 'ADA OBI');
@@ -237,7 +235,7 @@ test('payouts: Starter waits for the event to end; payout account, requests, adm
   fin = (await host.get('/api/host/finance')).body; assert.equal(fin.balance.paidOut, 5000); assert.equal(fin.payouts[0].status, 'paid'); assert.equal(fin.payouts[0].reference, 'TRF-123');
   const second = await host.post('/api/host/payouts', { amount: 2000 });
   assert.equal((await admin.post(`/api/admin/payouts/${second.body.id}/reject`, { reason: 'Bank details unclear' })).status, 200);
-  assert.equal((await host.get('/api/host/finance')).body.balance.available, 2780);
+  assert.equal((await host.get('/api/host/finance')).body.balance.available, 2380);
   const changed = await host.post('/api/host/payout-account', { bankCode: '044', accountNumber: '2222222222' });
   assert.ok(changed.body.lockedUntil);
   assert.equal((await host.post('/api/host/payouts', { amount: 1000 })).status, 403);
@@ -253,10 +251,10 @@ test('payout timing by tier: Verified at start, Established gets an advance once
   };
   const started = { startsAt: new Date(Date.now() - 3600000), endsAt: new Date(Date.now() + 3 * 3600000) };
   assert.equal((await mk(1, {}, started)).balance.available, 0, 'Starter still waits: the event is running');
-  assert.equal((await mk(2, {}, started)).balance.available, 7780, 'Verified is paid once the event starts');
+  assert.equal((await mk(2, {}, started)).balance.available, 7380, 'Verified is paid once the event starts');
   assert.equal((await mk(2, {}, null)).balance.available, 0);
   const adv = await mk(3, { refund: { enabled: true, cutoffHours: 168 }, startsAt: T.future(2) }, null);
-  assert.equal(adv.balance.available, Math.floor(7780 * 0.3 * 100) / 100, '30% advance after the refund window closed');
+  assert.equal(adv.balance.available, Math.floor(7380 * 0.3 * 100) / 100, '30% advance after the refund window closed');
   const notYet = await mk(3, { refund: { enabled: true, cutoffHours: 24 }, startsAt: T.future(5) }, null);
   assert.equal(notYet.balance.available, 0, 'no advance while buyers can still refund');
 });

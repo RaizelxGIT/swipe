@@ -166,4 +166,15 @@ module.exports = function adminRoutes(app) {
     await audit(ctx, 'email.send', r.id, `${m.subject} -> ${r.total}`);
     ctx.json(202, r);
   });
+
+  /* ----- Swipe's own money: fees earned, on the way, claimed ----- */
+  router.get('/api/admin/revenue', admin, async () => ({ percent: app.config.swipeFeePercent, ...(await app.platform.report()) }));
+  router.post('/api/admin/revenue/claim', admin, async ctx => {
+    limit(ctx, 'revenue-claim', 10, 3600000, ctx.user.id);
+    const amountKobo = ctx.body.amount === undefined || ctx.body.amount === null || ctx.body.amount === '' ? undefined : int(ctx.body.amount, { min: 1, max: 1e9, name: 'Amount' }) * 100;
+    const note = str(ctx.body.note, { max: 120, name: 'Note', required: false });
+    const r = await app.platform.claim({ amountKobo, note, adminId: ctx.user.id });
+    await audit(ctx, 'revenue.claim', r.id, `${r.amountKobo / 100}${note ? ' ' + note : ''}`);
+    return { ok: true, claimed: r.amountKobo / 100 };
+  });
 };

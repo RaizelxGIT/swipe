@@ -3,7 +3,7 @@ import { api } from '../../api.js';
 import { useAsync, useDebounced } from '../../hooks.js';
 import { Link, useParams } from '../../router.jsx';
 import { useToast } from '../../toast.jsx';
-import { cutoffLabel, eventLink, fmtClock, fmtDate, fmtShort, money, naira } from '../../lib/format.js';
+import { refundWhen, eventLink, fmtClock, fmtDate, fmtShort, money, naira } from '../../lib/format.js';
 import { loadScript } from '../../lib/image.js';
 import { ChartBox, CopyButton, ErrorNote, Loading, ShareButton, StatCard, StatusPill, pctOf } from '../../components/ui.jsx';
 
@@ -63,10 +63,11 @@ function OverviewTab({ d, live }) {
       <div className="statgrid" style={{ marginTop: 0 }}>
         <StatCard value={<>{t.ticketsSold}<small style={{ fontSize: '1rem', color: 'var(--mut)' }}> / {t.capacity}</small></>} label="Tickets sold" sub={t.refundedTickets ? `${t.refundedTickets} refunded` : `${pctOf(t.ticketsSold, t.capacity)}% of capacity`} />
         <StatCard value={money(t.revenue)} label="Ticket sales" sub={t.refundedAmount ? `After ${money(t.refundedAmount)} refunded` : 'Before processing fees'} />
+        <StatCard value={money(Math.max(0, t.revenue - t.swipeFee))} label="You keep" sub={`Sales minus Swipe’s ${money(t.swipeFee)} fee, before processing fees`} />
         <StatCard value={String(t.checkedIn)} label="Checked in" sub={`${pctOf(t.checkedIn, t.ticketsSold)}% of tickets sold`} />
         <StatCard value={d.views.toLocaleString('en-NG')} label="Page views" sub={`${d.conversion}% bought`} />
       </div>
-      <p className="note" style={{ margin: '-8px 0 20px' }}>Refunds: {e.refund.enabled ? `buyers can cancel until ${fmtDate(e.refundDeadline)} (${cutoffLabel(e.refund.cutoffHours)})` : 'not offered'}.</p>
+      <p className="note" style={{ margin: '-8px 0 20px' }}>Refunds: {e.refund.enabled ? `buyers can cancel ${refundWhen(e.refund, e.refundDeadline)}${e.refund.mode === 'start' || e.refund.mode === 'end' ? ` (${fmtDate(e.refundDeadline)})` : ''}` : 'not offered'}.</p>
       {live ? (
         <div className="panel" style={{ marginBottom: 24 }}>
           <h2>Your ticket link</h2><p className="note">Anyone with this link can open your event and buy tickets.</p>
@@ -142,7 +143,7 @@ function TiersTab({ d, onChange }) {
 function AttendeesTab({ event }) {
   const [q, setQ] = useState('');
   const dq = useDebounced(q, 250);
-  const { data, error, loading } = useAsync(() => api(`/api/host/events/${encodeURIComponent(event.id)}/attendees?q=${encodeURIComponent(dq)}`), [event.id, dq]);
+  const { data, error, loading } = useAsync(() => api(`/api/host/events/${encodeURIComponent(event.id)}/attendees?q=${encodeURIComponent(dq)}`), [event.id, dq], { cache: false });
   const csv = `${import.meta.env?.VITE_API_URL || ''}/api/host/events/${event.id}/attendees.csv`;
   return (
     <>
@@ -225,7 +226,7 @@ function CheckinTab({ event, total, initial }) {
 /* ---------- cancel an event ---------- */
 function CancelPanel({ event, onClose, onDone }) {
   const toast = useToast();
-  const { data: p, error } = useAsync(() => api(`/api/host/events/${encodeURIComponent(event.id)}/cancel-preview`), [event.id]);
+  const { data: p, error } = useAsync(() => api(`/api/host/events/${encodeURIComponent(event.id)}/cancel-preview`), [event.id], { cache: false });
   const [ack, setAck] = useState(false);
   const [reason, setReason] = useState('');
   const [err, setErr] = useState('');
@@ -244,6 +245,7 @@ function CancelPanel({ event, onClose, onDone }) {
     <div ref={boxRef} className="panel warnpanel" role="alertdialog" aria-labelledby="chd" style={{ marginBottom: 24 }}>
       <h2 id="chd">Cancel “{event.title}”?</h2>
       <p>{p.tickets ? <>Everyone who bought a ticket is refunded <strong>in full</strong>, automatically: {p.paidTickets} paid ticket{p.paidTickets === 1 ? '' : 's'}, {money(p.refundTotal)} in total{p.feesRefunded > 0 ? ` (${money(p.ticketTotal)} in ticket prices plus ${money(p.feesRefunded)} in processing fees the buyers paid)` : ''}{p.freeTickets ? ` and ${p.freeTickets} free ticket${p.freeTickets === 1 ? '' : 's'} released` : ''}.</> : 'No tickets have been sold, so nothing needs refunding.'}</p>
+      {p.swipeFeeBack > 0 ? <p className="note">Swipe gives back its {money(p.swipeFeeBack)} fee on these tickets too.</p> : null}
       {p.processingFee > 0 ? <div className="callout"><strong>You’ll pay about {money(fee)} in payment processing fees.</strong> Payment processing fees aren’t recovered when a refund is made, and buyers get theirs back too, so you cover the whole fee. We take it from your balance. If your balance can’t cover it yet, it’s held against your next payouts.</div> : null}
       <label className="checkrow"><input type="checkbox" id="ack" checked={ack} onChange={e => setAck(e.target.checked)} /> <span>{p.processingFee > 0 ? `I understand I’ll pay a processing fee of about ${money(fee)}, and that this can’t be undone.` : 'I understand this can’t be undone.'}</span></label>
       <label>Message for your buyers <small>optional</small><input id="creason" maxLength={200} placeholder="e.g. The venue is no longer available" value={reason} onChange={e => setReason(e.target.value)} /></label>

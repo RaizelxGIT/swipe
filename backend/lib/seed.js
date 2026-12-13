@@ -28,9 +28,10 @@ async function seed(cols, { vault } = {}) {
         const q = Math.min(left, 1 + (n % 4)), ref = 'SW-' + rid(12), spread = e.d < 0 ? 12 + (-e.d) : 14;
         const paidAt = new Date(now - (((n * 3 + j) % spread) + (e.d < 0 ? -e.d : 0)) * day - (n % 9) * 3600000);
         const amountKobo = t[1] * q * 100, feeKobo = estimateFeeKobo(amountKobo);
-        await cols.orders.insertOne({ ref, eventId: id, tierId: tid, hostId: host.id, quantity: q, unitPrice: t[1], amountKobo, feeKobo, name: `Guest ${n + 1}`, email: `guest${n + 1}@example.com`, status: 'paid', holdUntil: paidAt, createdAt: paidAt, paidAt });
+        await cols.orders.insertOne({ ref, eventId: id, tierId: tid, hostId: host.id, quantity: q, unitPrice: t[1], amountKobo, feeKobo, swipeFeeKobo: Math.round(amountKobo * 0.05), swipeFeePct: 5, name: `Guest ${n + 1}`, email: `guest${n + 1}@example.com`, status: 'paid', holdUntil: paidAt, createdAt: paidAt, paidAt });
         await cols.tickets.insertMany(Array.from({ length: q }, () => ({ code: 'SWP-' + rid(8).toUpperCase(), eventId: id, tierId: tid, hostId: host.id, orderRef: ref, name: `Guest ${n + 1}`, email: `guest${n + 1}@example.com`, createdAt: paidAt, usedAt: e.d < 0 ? paidAt : null, refundState: null })));
         if (amountKobo > 0) await cols.ledger.insertOne({ key: 'sale:' + ref, hostId: host.id, eventId: id, orderRef: ref, type: 'sale', amountKobo: amountKobo - feeKobo, feeKobo, createdAt: paidAt });
+        if (amountKobo > 0) await cols.ledger.insertOne({ key: 'fee:' + ref, hostId: host.id, eventId: id, orderRef: ref, type: 'swipe_fee', amountKobo: -Math.round(amountKobo * 0.05), createdAt: paidAt });
         left -= q; n++;
       }
     }

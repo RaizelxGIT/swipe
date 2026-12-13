@@ -1,5 +1,5 @@
 const { createMemoryDb } = require('./memdb');
-const COLLECTIONS = ['users', 'sessions', 'events', 'tiers', 'orders', 'tickets', 'images', 'ledger', 'refunds', 'payouts', 'kyc', 'kycFiles', 'kycChallenges', 'payoutAccounts', 'audit', 'otps', 'broadcasts', 'debtPayments'];
+const COLLECTIONS = ['users', 'sessions', 'events', 'tiers', 'orders', 'tickets', 'images', 'ledger', 'refunds', 'payouts', 'kyc', 'kycFiles', 'kycChallenges', 'payoutAccounts', 'audit', 'otps', 'broadcasts', 'debtPayments', 'searchPresets', 'platformClaims'];
 
 async function ensureIndexes(cols) {
   await Promise.all([
@@ -38,6 +38,8 @@ async function ensureIndexes(cols) {
     cols.otps.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 3600 }),
     cols.broadcasts.createIndex({ id: 1 }, { unique: true }),
     cols.debtPayments.createIndex({ ref: 1 }, { unique: true }),
+    cols.platformClaims.createIndex({ id: 1 }, { unique: true }),
+    cols.searchPresets.createIndex({ userId: 1, id: 1 }, { unique: true }),
     cols.debtPayments.createIndex({ hostId: 1, createdAt: -1 }),
     cols.tickets.createIndex({ buyerId: 1 }),
     cols.tickets.createIndex({ email: 1 })

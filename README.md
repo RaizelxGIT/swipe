@@ -55,6 +55,7 @@ Always: `NODE_ENV=production`, `DATA_KEY`, a `sk_live_` Paystack key, and a Pays
 | backend | `PAYSTACK_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS` | integrations |
 | backend | `RESEND_API_KEY`, `MAIL_FROM`, `MAIL_REPLY_TO` | email through Resend (see **Email** below) |
 | backend | `SEND_TICKET_EMAILS`, `SEND_BUYER_ALERTS` | `1` (default) or `0`. Turn the email after every ticket purchase (or refund/cancellation notices to buyers) off, e.g. on Resend's free plan |
+| backend | `SWIPE_FEE_PERCENT` | Swipe's cut of ticket sales, default `5` |
 | backend | `PAYSTACK_PASS_FEES` | `1` when "Pass fees to customers" is on in the Paystack dashboard, so checkout shows the fee up front |
 | backend | `INTERSWITCH_MERCHANT_CODE`, `INTERSWITCH_PAY_ITEM_ID`, `INTERSWITCH_MODE` (`TEST`/`LIVE`) | Interswitch checkout. Both gateways set = buyers choose; one set = just that one |
 | backend | `INTERSWITCH_WEBHOOK_SECRET` | verifies Interswitch webhooks (recommended) |
@@ -107,6 +108,17 @@ Paystack's own switch does this: **Dashboard > Settings > Preferences > Transact
 - **Organiser cancels the event:** every buyer gets the ticket price **and** the processing fee back, and the organiser carries the fee.
 - With the switch off (and for Interswitch) nothing is added at checkout and the older rule applies: the buyer's refund is reduced by the non-refundable fee share.
 
+## Swipe's fee (5%)
+
+Swipe keeps `SWIPE_FEE_PERCENT` (default 5) of the ticket price of every paid ticket. Buyers pay nothing extra for it; it comes out of the organiser's earnings the moment the sale is booked, so it can never be withdrawn by the organiser.
+
+- **On the way:** fees on events that haven't finished (upcoming or running).
+- **Earned / claimable:** fees on events that have finished. Swipe can only claim a fee after its event is over.
+- **Given back:** if a ticket is refunded, its share of the fee goes back; if the organiser cancels the event, all of it does (the organiser is then only out the payment gateway's fees, see below).
+- The rate is saved on each order, so changing it later only affects new sales.
+
+**Admin > Revenue** shows ready to claim, on the way, earned in total, given back, money held for organisers, what organisers owe Swipe, upcoming fees by event, earnings by month and top events. "Record as claimed" is bookkeeping: take the money out of your gateway balance yourself, then record it so it is never counted twice (you can't record more than has been earned).
+
 ## Cancelling an event, and the debt it can leave
 
 1. The organiser sees a preview (tickets, what buyers get back, what the fees cost them) and must confirm.
@@ -119,16 +131,26 @@ Paystack's own switch does this: **Dashboard > Settings > Preferences > Transact
 
 Everything the browser sends is validated server-side; amounts are always computed on the server. On top of that: CSRF header + origin checks, strict CSP, HSTS, per-IP and per-account rate limits (plus a ceiling of 120 changes a minute per signed-in account), scrypt passwords, hashed session tokens (10 devices per account, all ended on password reset), AES-256-GCM for ID and bank details, signed webhooks with amount re-verified against the gateway, idempotent ledger entries, request bodies are checked for database operators (`$ne`), dotted keys and prototype pollution, slow/oversized requests are cut off, and the server logs rather than crashes on a forgotten promise. In production the server refuses to start without `APP_URL` (https) and a valid `DATA_KEY`. Remaining manual steps: set `TRUST_PROXY` for your host, keep `PAYSTACK_SECRET_KEY` and `DATA_KEY` out of git, turn on MongoDB backups, and keep the Paystack balance topped up so cancellation refunds can go out.
 
-## Event rules by tier
+## Event dates and refund policy
 
-| Tier | Refund deadline the organiser may pick | Event can start up to |
-|---|---|---|
-| 1 Starter | 24 hours to 7 days before | 60 days ahead |
-| 2 Verified | 24 hours to 14 days | 6 months |
-| 3 Established | 24 hours to 30 days | 8 months |
-| 4 Pro, 5 Elite | 24 hours to 60 days | 12 months |
+**Dates.** Past dates are refused, and how far ahead an event may start depends on the tier: 60 days (tier 1), 6 months (tier 2), 8 months (tier 3), 12 months (tiers 4 and 5). The form checks as you type and the API enforces the same rule (`GET /api/host/event-limits`). An existing event's date is only re-checked when it is changed.
 
-Organisers type their own deadline (hours or days). The form checks the date and the deadline as they type, and the API enforces the same rules (`GET /api/host/event-limits` feeds the form). Past dates are refused; an existing event's date is only re-checked when it is changed. Numbers live in `backend/lib/tiers.js`.
+**Refunds are the organiser's choice and have nothing to do with tiers:** no refunds, until the event starts, until it ends, or a custom time. A custom time must be in the future and cannot be after the event ends (checked in the form and by the API, and re-checked if the event's dates move). Once tickets are sold the deadline can be made later but not earlier, and refunds can't be switched off. Money is never paid out while refunds are still open: if refunds run past the start, the payout waits for the deadline.
+
+## Saved searches
+
+On the discovery page, **Filters > Save this search** keeps a search (words, city, type, free, date range) under a name. Dates are saved as words such as "this weekend", so they never go stale. Searches are kept in local storage on each device and, when logged in, on the account (`/api/presets`); logging in merges what the device already had. Up to 12.
+
+## Fast navigation, even on free hosting
+
+- Pages you've opened before show instantly and refresh quietly in the background (stale-while-revalidate, `frontend/src/lib/cache.js` + `useAsync`). The saved copies are per signed-in person and are emptied when you log in or out, and after anything you change (a purchase, an edit, a refund). Money screens, edit forms and the cancel preview are never shown from a saved copy.
+- The events feed, who you are and the site config are also kept on the device, so the app opens straight away after a reload even while the server is asleep. The browser also keeps the app shell (service worker).
+- The page wakes the API as soon as it opens (`/api/health`), and says so if a request takes more than a few seconds ("Waking the server up…").
+- Render's free plan still puts the API to sleep after about 15 minutes without traffic. To keep it awake, add a free monitor (for example UptimeRobot) that requests `https://your-api/api/health` every 5 minutes.
+
+## Installing the app
+
+The Account page always shows an install card (one tap where the browser allows it, exact steps otherwise). "Installed" now only means the page is running as the installed app; nothing is remembered between visits. If an install got stuck, "reset and try again" removes Swipe's offline copy and reloads.
 
 ## Tickets on every device
 
@@ -150,4 +172,4 @@ The site is mobile-first: bottom tab bar, search with filters in a sheet, a date
 
 ## Tests
 
-`npm test` runs 79 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.
+`npm test` runs 87 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.

@@ -171,7 +171,7 @@ module.exports = function accountRoutes(app) {
     return {
       tier: publicTier(tier), minPayout: MIN_PAYOUT,
       balance: { available: naira(bal.available), locked: naira(bal.locked), paidOut: naira(bal.paidOut), requested: naira(bal.requested), earned: naira(bal.earned), debt: naira(bal.debt), repaid: naira(bal.repaid) },
-      events: bal.perEvent.map(e => ({ eventId: e.eventId, title: e.title, status: e.status, net: naira(e.net), released: naira(e.released), locked: naira(e.locked), note: e.note })),
+      events: bal.perEvent.map(e => ({ eventId: e.eventId, title: e.title, status: e.status, net: naira(e.net), swipeFee: naira(e.swipeFee), released: naira(e.released), locked: naira(e.locked), note: e.note })),
       payouts: payouts.map(p => ({ id: p.id, amount: naira(p.amountKobo), status: p.status, createdAt: p.createdAt, paidAt: p.paidAt || null, reference: p.reference || null, rejectionReason: p.rejectionReason || null })),
       payoutAccount: pa ? { bankName: pa.bankName, last4: pa.last4, accountName: pa.accountName, lockedUntil: pa.lockedUntil && pa.lockedUntil > new Date() ? pa.lockedUntil : null } : null
     };

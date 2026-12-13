@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from '../router.jsx';
 import { useSession } from '../session.jsx';
+import { onSlow } from '../api.js';
 import { useToast } from '../toast.jsx';
 import { acceptInstall, dismissInstall, showInstall, useInstall } from '../install.js';
 import Icon from './Icons.jsx';
@@ -82,6 +83,13 @@ function InstallBanner() {
   );
 }
 
+// Free hosting sleeps when idle; the first request after a quiet spell can take up to a minute. Say so instead of looking broken.
+function WakeBanner() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => onSlow(setSlow), []);
+  return slow ? <div className="banner wakebar" role="status"><i className="wakedot" /> Waking the server up. The first load after a quiet spell can take up to a minute, then it’s quick.</div> : null;
+}
+
 // Shown to signed-in people whose email isn't confirmed yet. Tickets bought with that address only follow the account to other devices once it is.
 function VerifyBanner() {
   const { me } = useSession();
@@ -90,14 +98,27 @@ function VerifyBanner() {
   return <div className="banner verifybar" role="status"><span>Confirm your email to see your tickets on every device.</span> <Link to={'/verify?next=' + encodeURIComponent(pathname)}>Enter code</Link></div>;
 }
 
+// Tab titles: "Page · Swipe". Pages that know their own title (an event, the event form) set it themselves.
+const TITLES = { '/': 'Swipe · Event ticketing', '/tickets': 'My tickets', '/login': 'Log in', '/signup': 'Create account', '/forgot': 'Reset password', '/verify': 'Confirm email', '/host': 'Dashboard', '/host/account': 'Account', '/host/money': 'Money', '/admin': 'Admin' };
+const ownTitle = p => p.startsWith('/event/') || p === '/host/new' || /^\/host\/[^/]+\/edit$/.test(p);
+function usePageTitle(pathname) {
+  useEffect(() => {
+    if (ownTitle(pathname)) return;
+    const t = TITLES[pathname] || (pathname.startsWith('/ticket/') ? 'Your ticket' : pathname.startsWith('/admin') ? 'Admin' : pathname.startsWith('/host') ? 'Dashboard' : null);
+    document.title = !t ? 'Swipe · Event ticketing' : t.startsWith('Swipe') ? t : `${t} · Swipe`;
+  }, [pathname]);
+}
+
 export default function Layout({ children }) {
   const { pathname } = useLocation();
+  usePageTitle(pathname);
   // The event page has its own sticky "Get tickets" bar, so the tab bar steps aside there.
   const hideBar = pathname.startsWith('/event/');
   useEffect(() => { document.body.classList.toggle('nobar', hideBar); return () => document.body.classList.remove('nobar'); }, [hideBar]);
   return (
     <>
       <Header />
+      <WakeBanner />
       <VerifyBanner />
       <main id="app" tabIndex={-1}>{children}</main>
       {hideBar ? null : <TabBar />}

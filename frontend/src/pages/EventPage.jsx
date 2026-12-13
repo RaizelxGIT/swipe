@@ -4,7 +4,7 @@ import { useAsync } from '../hooks.js';
 import { useSession } from '../session.jsx';
 import { useToast } from '../toast.jsx';
 import { Link, useNavigate, useParams } from '../router.jsx';
-import { cutoffLabel, eventLink, fmtClock, fmtDate, fmtWhen, mapsLink, money, naira } from '../lib/format.js';
+import { refundWhen, eventLink, fmtClock, fmtDate, fmtWhen, mapsLink, money, naira } from '../lib/format.js';
 import { saveCodes, store } from '../lib/storage.js';
 import { GATEWAY_INFO, goToPayment } from '../lib/payment.js';
 import { Cover, ErrorNote, Loading } from '../components/ui.jsx';
@@ -15,8 +15,8 @@ export default function EventPage() {
   const { data: e, error, loading } = useAsync(() => api('/api/events/' + encodeURIComponent(id)), [id]);
   useEffect(() => {
     if (!e) return undefined;
-    document.title = e.title + ' | Swipe';
-    return () => { document.title = 'Swipe | Find events and get tickets'; };
+    document.title = e.title + ' · Swipe';
+    return () => { document.title = 'Swipe · Event ticketing'; };
   }, [e]);
   if (loading && !e) return <Loading />;
   if (error && !e) return <ErrorNote error={error} />;
@@ -106,7 +106,7 @@ function EventView({ e }) {
               <li><span className="fi"><Icon name="calendar" /></span><div><b>{fmtWhen(e.startsAt)}</b><span>Until {fmtClock(e.endsAt)}</span></div></li>
               <li><span className="fi"><Icon name="pin" /></span><div><b>{e.venue}</b><span>{[e.address, e.city].filter(Boolean).join(', ')}</span><br /><a href={mapsLink(e)} target="_blank" rel="noopener noreferrer">Open in Maps</a></div></li>
               <li><span className="fi"><Icon name="user2" /></span><div><b>{e.hostName}</b><span>Organiser</span></div></li>
-              <li><span className="fi"><Icon name="shield" /></span><div><b>{e.refundPolicy ? 'Refunds available' : 'No refunds'}</b><span>{e.refundPolicy ? `Ticket price refundable until ${fmtDate(e.refundPolicy.deadline)} (${cutoffLabel(e.refundPolicy.cutoffHours)})` : 'The organiser doesn’t offer refunds for this event'}</span></div></li>
+              <li><span className="fi"><Icon name="shield" /></span><div><b>{e.refundPolicy ? 'Refunds available' : 'No refunds'}</b><span>{e.refundPolicy ? `Ticket price refundable ${refundWhen(e.refundPolicy, e.refundPolicy.deadline)}${e.refundPolicy.mode === 'start' || e.refundPolicy.mode === 'end' ? ` (${fmtDate(e.refundPolicy.deadline)})` : ''}` : 'The organiser doesn’t offer refunds for this event'}</span></div></li>
             </ul>
             {e.description ? (
               <div className="about"><h2>About</h2><p className={`desc ${longDesc && !more ? 'clamp' : ''}`}>{e.description}</p>{longDesc ? <button className="linkbtn" type="button" style={{ justifySelf: 'start', color: 'var(--acc)' }} onClick={() => setMore(!more)}>{more ? 'Show less' : 'Read more'}</button> : null}</div>

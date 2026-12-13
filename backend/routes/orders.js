@@ -153,7 +153,7 @@ module.exports = function orderRoutes(app) {
       ticket: { code: t.code, name: t.name, usedAt: t.usedAt, tierName: tier ? tier.name : 'Ticket', status, refundedAt: t.refundedAt || null },
       event: event ? {
         id: event.id, title: event.title, startsAt: event.startsAt, venue: event.venue, city: event.city, status: event.status, imageUrl: event.imageId ? `/img/${event.imageId}` : null,
-        refundPolicy: event.refund && event.refund.enabled ? { cutoffHours: event.refund.cutoffHours, deadline: refundDeadline(event) } : null
+        refundPolicy: event.refund && event.refund.enabled ? { mode: event.refund.mode || 'hours', cutoffHours: event.refund.cutoffHours ?? null, deadline: refundDeadline(event) } : null
       } : null,
       refund: el ? { ok: el.ok, reason: el.reason, message: el.message, deadline: el.deadline, ticketPrice: el.unitKobo / 100, refundAmount: el.refundKobo / 100, processingFee: el.feeKobo / 100 } : null
     };

@@ -29,11 +29,9 @@ test('tier limits are enforced with an upgrade hint', () => {
   const t1 = TIERS[1];
   assert.throws(() => assertWithinTier(t1, { ticketTypes: [{ price: 1000, capacity: 51 }] }), /up to 50 tickets.*Verify your identity/);
   assert.throws(() => assertWithinTier(t1, { ticketTypes: [{ price: 4001, capacity: 10 }] }), /₦4,000 per ticket/);
-  assert.throws(() => assertWithinTier(t1, { ticketTypes: [{ price: 100, capacity: 10 }], refund: { enabled: true, cutoffHours: 12 } }), /at least 1 day \(24 hours\)/);
-  assert.doesNotThrow(() => assertWithinTier(t1, { ticketTypes: [{ price: 4000, capacity: 30 }, { price: 0, capacity: 20 }], refund: { enabled: true, cutoffHours: 24 } }));
-  assert.doesNotThrow(() => assertWithinTier(t1, { ticketTypes: [{ price: 4000, capacity: 50 }], refund: { enabled: false } }));
-  assert.doesNotThrow(() => assertWithinTier(TIERS[2], { ticketTypes: [{ price: 25000, capacity: 500 }], refund: { enabled: true, cutoffHours: 14 * 24 } }));
-  assert.throws(() => assertWithinTier(TIERS[2], { refund: { enabled: true, cutoffHours: 14 * 24 + 1 } }), /up to 14 days/);
+  assert.doesNotThrow(() => assertWithinTier(t1, { ticketTypes: [{ price: 4000, capacity: 30 }, { price: 0, capacity: 20 }]}));
+  assert.doesNotThrow(() => assertWithinTier(t1, { ticketTypes: [{ price: 4000, capacity: 50 }]}));
+  assert.doesNotThrow(() => assertWithinTier(TIERS[2], { ticketTypes: [{ price: 25000, capacity: 500 }]}));
 });
 
 test('tier progression 1 -> 5 from successful events and their size', () => {

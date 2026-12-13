@@ -4,7 +4,7 @@ import { useAsync } from '../../hooks.js';
 import { Link, useNavigate, useParams } from '../../router.jsx';
 import { useSession } from '../../session.jsx';
 import { useToast } from '../../toast.jsx';
-import { daysText, fmtDate, money, toInput } from '../../lib/format.js';
+import { fmtDate, money, toInput } from '../../lib/format.js';
 import { prepImage } from '../../lib/image.js';
 import { ErrorNote, Loading } from '../../components/ui.jsx';
 
@@ -14,7 +14,7 @@ const newRow = (name = '') => ({ key: ++rowId, name, price: '', capacity: '' });
 export default function EventForm() {
   const { id } = useParams();
   const { refreshMe } = useSession();
-  const { data, error, loading } = useAsync(async () => { const [ev, limits] = await Promise.all([id ? api('/api/host/events/' + encodeURIComponent(id)) : null, api('/api/host/event-limits'), refreshMe()]); return { ev, limits }; }, [id]);
+  const { data, error, loading } = useAsync(async () => { const [ev, limits] = await Promise.all([id ? api('/api/host/events/' + encodeURIComponent(id)) : null, api('/api/host/event-limits'), refreshMe()]); return { ev, limits }; }, [id], { cache: false });
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorNote error={error} />;
   return <Form ev={data.ev} limits={data.limits} />;
@@ -28,14 +28,14 @@ function Form({ ev, limits }) {
   const toast = useToast();
   const navigate = useNavigate();
   const tier = cfg.tiers[me.tier - 1] || cfg.tiers[0];
-  const { minHours, maxHours } = limits.refund;
-  const oldHours = ev && ev.refund && ev.refund.enabled ? ev.refund.cutoffHours : null;
-  const startDays = oldHours !== null ? oldHours % 24 === 0 : true;
-  const defaultHours = Math.min(maxHours, Math.max(minHours, 48));
+  // Refund policy: none, until the event starts, until it ends, or a custom time. Older events ("N hours before") open as a custom time.
+  const r0 = ev && ev.refund ? ev.refund : null;
+  const mode0 = !ev ? 'start' : !r0 || !r0.enabled ? 'none' : r0.mode === 'start' || r0.mode === 'end' ? r0.mode : r0.mode === 'custom' || r0.cutoffHours ? 'custom' : 'start';
+  const at0 = mode0 === 'custom' ? toInput(ev.refundDeadline) : '';
   const [f, setF] = useState({
     title: ev ? ev.title : '', category: ev ? ev.category : cfg.categories[0]?.id || 'other', description: ev ? ev.description : '',
     startsAt: ev ? toInput(ev.startsAt) : '', endsAt: ev ? toInput(ev.endsAt) : '', venue: ev ? ev.venue : '', city: ev ? ev.city : '', address: ev ? ev.address : '',
-    refundOn: ev ? !!(ev.refund && ev.refund.enabled) : true, refundUnit: startDays ? 'days' : 'hours', refundVal: String(startDays ? (oldHours ?? defaultHours) / 24 : oldHours)
+    refundMode: mode0, refundAt: at0
   });
   const [image, setImage] = useState({ id: ev ? ev.imageId : null, url: ev ? ev.imageUrl : null, busy: false });
   const [rows, setRows] = useState([newRow('Basic')]);
@@ -49,11 +49,18 @@ function Form({ ev, limits }) {
   const startChanged = !ev || f.startsAt !== toInput(ev.startsAt);
   const startErr = !f.startsAt || !startChanged ? '' : start <= new Date() ? 'That time has already passed. Pick a date and time in the future.' : start > new Date(limits.maxStartsAt) ? `${tier.name} organisers can schedule events up to ${tier.maxAdvanceText} ahead (latest: ${fmtDate(limits.maxStartsAt)}).` : '';
   const endErr = f.endsAt && start && end <= start ? 'The end must be after the start.' : '';
-  const hours = f.refundOn ? Math.round(Number(f.refundVal) * (f.refundUnit === 'days' ? 24 : 1)) : null;
-  const refundErr = !f.refundOn ? '' : !Number.isFinite(hours) || f.refundVal === '' ? 'Enter how long before the event refunds should close.' : hours === oldHours ? '' : hours < minHours ? `Refunds must close at least ${daysText(minHours)} before the event.` : hours > maxHours ? `${tier.name} organisers can close refunds up to ${daysText(maxHours)} before the event. Move up a tier for longer.` : '';
-  const deadline = f.refundOn && !refundErr && start && !Number.isNaN(start.getTime()) ? new Date(start.getTime() - hours * 3600000) : null;
+  // the server gives an event without an end time 4 hours; so does this check
+  const effEnd = end || (start ? new Date(start.getTime() + (limits.defaultEndHours || 4) * 3600000) : null);
+  const refundAt = lagos(f.refundAt);
+  const refundChanged = !ev || f.refundMode !== mode0 || (f.refundMode === 'custom' && f.refundAt !== at0);
+  const refundErr = f.refundMode !== 'custom' ? '' : !f.refundAt ? 'Pick the time refunds should close.'
+    : effEnd && refundAt > effEnd ? `Refunds can’t close after the event ends (${fmtDate(effEnd)}). Pick an earlier time, or choose “Until the event ends”.`
+    : refundChanged && refundAt <= new Date() ? 'That time has already passed. Pick a time in the future.' : '';
+  const deadline = f.refundMode === 'start' ? start : f.refundMode === 'end' ? effEnd : f.refundMode === 'custom' && !refundErr ? refundAt : null;
+  const deadlineText = deadline && !Number.isNaN(deadline.getTime()) ? fmtDate(deadline) : '';
+  const afterStart = deadline && start && deadline > start && f.refundMode !== 'start';
   const blocked = !!(startErr || endErr || refundErr);
-  useEffect(() => { document.title = (ev ? 'Edit event' : 'Create an event') + ' | Swipe'; }, [ev]);
+  useEffect(() => { document.title = (ev ? 'Edit event' : 'Create an event') + ' · Swipe'; }, [ev]);
 
   async function onFile(e) {
     const file = e.target.files[0]; if (!file) return;
@@ -69,7 +76,7 @@ function Form({ ev, limits }) {
     if (blocked) { setErr({ message: startErr || endErr || refundErr, upgrade: false }); return; }
     const publish = e.nativeEvent.submitter?.dataset.publish ?? (ev ? 'keep' : '1');
     setErr({ message: '', upgrade: false }); setBusy(true);
-    const body = { title: f.title, category: f.category, description: f.description, venue: f.venue, city: f.city, address: f.address, startsAt: f.startsAt, endsAt: f.endsAt || undefined, imageId: image.id, refund: f.refundOn ? { enabled: true, cutoffHours: hours } : { enabled: false } };
+    const body = { title: f.title, category: f.category, description: f.description, venue: f.venue, city: f.city, address: f.address, startsAt: f.startsAt, endsAt: f.endsAt || undefined, imageId: image.id, refund: f.refundMode === 'custom' ? { mode: 'custom', customAt: f.refundAt } : { mode: f.refundMode } };
     try {
       if (ev) { await api('/api/host/events/' + encodeURIComponent(ev.id), { method: 'PUT', body }); toast('Saved'); navigate('/host/' + ev.id); }
       else {
@@ -90,7 +97,7 @@ function Form({ ev, limits }) {
     <>
       <Link className="back" to={ev ? '/host/' + ev.id : '/host'}>‹ {ev ? 'Back to event' : 'Dashboard'}</Link>
       <div className="page-head"><h1 style={{ fontSize: '2rem' }}>{ev ? 'Edit event' : 'Create an event'}</h1></div>
-      <div className="tiernote"><strong>{tier.name} limits:</strong> up to {tier.maxTicketsPerEvent.toLocaleString('en-NG')} tickets per event · {money(tier.maxPrice)} max per ticket · {tier.maxLiveEvents} live events. {tier.id < 5 ? <Link to="/host/account">See how to unlock more</Link> : null}</div>
+      <div className="tiernote"><strong>{tier.name} limits:</strong> up to {tier.maxTicketsPerEvent.toLocaleString('en-NG')} tickets per event · {money(tier.maxPrice)} max per ticket · {tier.maxLiveEvents} live events. Swipe keeps {cfg.swipeFeePercent}% of ticket sales, taken when the event is over and handed back on refunds or if you cancel. {tier.id < 5 ? <Link to="/host/account">See how to unlock more</Link> : null}</div>
       <form id="ef" className="formgrid" noValidate onSubmit={submit}>
         <div className="panel"><h2>The basics</h2>
           <label>Event title<input name="title" required maxLength={100} value={f.title} onChange={set('title')} placeholder="Give it a name people will remember" /></label>
@@ -106,24 +113,30 @@ function Form({ ev, limits }) {
         </div>
         <div className="panel"><h2>When and where</h2>
           <div className="two"><label>Starts<input name="startsAt" type="datetime-local" required min={startChanged ? lo : undefined} max={hi} value={f.startsAt} onChange={set('startsAt')} aria-invalid={!!startErr} /></label><label>Ends <small>optional</small><input name="endsAt" type="datetime-local" min={f.startsAt || lo} value={f.endsAt} onChange={set('endsAt')} aria-invalid={!!endErr} /></label></div>
+          {start && !Number.isNaN(start.getTime()) ? <p className="when-echo">Starts <b>{fmtDate(start)}</b>{effEnd && !Number.isNaN(effEnd.getTime()) ? <> · ends <b>{fmtDate(effEnd)}</b>{end ? '' : ' (4 hours later; add an end time to change it)'}</> : null}</p> : null}
           {startErr || endErr ? <p className="hint bad" role="alert">{startErr || endErr}</p> : <p className="note">Times are Lagos time (WAT). {tier.name} organisers can schedule up to {tier.maxAdvanceText} ahead.</p>}
           <label>Venue<input name="venue" required maxLength={120} value={f.venue} onChange={set('venue')} placeholder="e.g. Wave Resort" /></label>
           <div className="two"><label>City<input name="city" list="cities" required maxLength={40} autoComplete="off" value={f.city} onChange={set('city')} placeholder="e.g. Lagos" /></label><label>Street address <small>optional</small><input name="address" maxLength={160} value={f.address} onChange={set('address')} /></label></div>
           <datalist id="cities">{cfg.cities.map(c => <option key={c} value={c} />)}</datalist>
         </div>
         <div className="panel"><h2>Refunds</h2>
-          <p className="note">Let buyers cancel and get the <strong>ticket price</strong> back until a deadline you choose. The payment processing fee a buyer paid is never refunded to them. If <em>you</em> cancel the event, every buyer gets everything back, including the processing fee, and you cover that fee.</p>
-          <label>Refund policy<select name="refundOn" value={f.refundOn ? 'yes' : 'no'} onChange={e => setF({ ...f, refundOn: e.target.value === 'yes' })}><option value="yes">Refunds allowed until a deadline</option><option value="no">No refunds</option></select></label>
-          {f.refundOn ? (
+          <p className="note">Buyers who cancel get the <strong>ticket price</strong> back. The payment processing fee they paid is never refunded to them. If <em>you</em> cancel the event, everyone gets everything back, including that fee, and you cover it.</p>
+          <div className="policies" role="radiogroup" aria-label="Refund policy">
+            {[['none', 'No refunds', 'All sales are final.'], ['start', 'Until the event starts', 'Buyers can cancel any time before it begins.'], ['end', 'Until the event ends', 'Buyers can still cancel while it’s on. Your payout waits until then.'], ['custom', 'Custom time', 'Choose the exact date and time refunds close.']].map(([k, title, sub]) => (
+              <button key={k} type="button" role="radio" aria-checked={f.refundMode === k} className={`policy ${f.refundMode === k ? 'on' : ''}`} onClick={() => setF({ ...f, refundMode: k })}><i className="dot" /><div><b>{title}</b><span>{sub}</span></div></button>
+            ))}
+          </div>
+          {f.refundMode === 'custom' ? (
             <>
-              <label>Refunds close <small>before the event starts</small>
-                <div className="unitrow"><input name="refundVal" type="number" inputMode="numeric" min="1" step="1" value={f.refundVal} onChange={set('refundVal')} aria-invalid={!!refundErr} /><select aria-label="Unit" value={f.refundUnit} onChange={e => setF({ ...f, refundUnit: e.target.value })}><option value="days">days</option><option value="hours">hours</option></select></div>
-              </label>
-              <div className="chips">{[minHours, 48, 72, 7 * 24, 14 * 24, 30 * 24, maxHours].filter((h, i, a) => h >= minHours && h <= maxHours && a.indexOf(h) === i).map(h => <button key={h} type="button" className={`chip ${hours === h ? 'on' : ''}`} onClick={() => setF({ ...f, refundUnit: h % 24 === 0 ? 'days' : 'hours', refundVal: String(h % 24 === 0 ? h / 24 : h) })}>{daysText(h)}</button>)}</div>
-              {refundErr ? <p className="hint bad" role="alert">{refundErr}</p> : deadline ? <p className="hint">Refunds will close on <strong>{fmtDate(deadline)}</strong>.</p> : <p className="hint">Pick the start time to see the exact deadline.</p>}
+              <label>Refunds close at<input name="refundAt" type="datetime-local" min={refundChanged ? lo : undefined} max={effEnd && !Number.isNaN(effEnd.getTime()) ? toInput(effEnd) : undefined} value={f.refundAt} onChange={set('refundAt')} aria-invalid={!!refundErr} /></label>
+              {f.refundAt && refundAt && !Number.isNaN(refundAt.getTime()) ? <p className="when-echo">That’s <b>{fmtDate(refundAt)}</b></p> : null}
             </>
           ) : null}
-          <p className="note">{tier.name} organisers can set a deadline from {daysText(minHours)} up to {daysText(maxHours)} before the event{tier.id < 5 ? '. Move up a tier for a longer range' : ''}.{ev ? ' If tickets are already sold you can extend the window but not shorten it.' : ''}</p>
+          {refundErr ? <p className="hint bad" role="alert">{refundErr}</p>
+            : f.refundMode === 'none' ? <p className="hint">Buyers won’t be able to cancel their tickets.</p>
+            : deadlineText ? <p className="hint">Refunds close <strong>{deadlineText}</strong>.{afterStart ? ' That’s after the event starts, so your payout is held until refunds close.' : ''}</p>
+            : <p className="hint">Pick the event’s date to see the exact deadline.</p>}
+          {ev ? <p className="note">If tickets are already sold you can make the deadline later but not earlier, or turn refunds off.</p> : null}
         </div>
         {ev ? (
           <div className="panel"><h2>Tickets</h2><p className="note">Add, price or remove ticket types in the <Link to={`/host/${ev.id}/tickets`}>Ticket types</Link> tab.</p></div>

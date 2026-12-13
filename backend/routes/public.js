@@ -20,7 +20,7 @@ module.exports = function publicRoutes(app) {
     categories: CATEGORIES, cities: CITIES,
     tiers: Object.values(TIERS).map(publicTier),
     // true when checkout adds Paystack's processing fee on top of the ticket price (see PAYSTACK_PASS_FEES)
-    paystackPassFees: !!config.paystackPassFees, emailEnabled: app.mailer.enabled || !config.isProd,
+    paystackPassFees: !!config.paystackPassFees, swipeFeePercent: config.swipeFeePercent, emailEnabled: app.mailer.enabled || !config.isProd,
     // does buying a ticket send an email? (SEND_TICKET_EMAILS) The pages only promise an email when it does.
     ticketEmails: app.mailer.enabled && config.sendTicketEmails !== false
   }));
@@ -65,7 +65,7 @@ module.exports = function publicRoutes(app) {
     if (!owner && limiter.hit(`view:${ctx.ip}:${e.id}`, 1, 1800000).ok) await cols.events.updateOne({ id: e.id }, { $inc: { views: 1 } });
     return {
       ...core.eventCard(e, tiers), description: e.description, address: e.address, status: e.status, owner,
-      refundPolicy: e.refund && e.refund.enabled ? { cutoffHours: e.refund.cutoffHours, deadline: refundDeadline(e) } : null,
+      refundPolicy: e.refund && e.refund.enabled ? { mode: e.refund.mode || 'hours', cutoffHours: e.refund.cutoffHours ?? null, deadline: refundDeadline(e) } : null,
       hostName: host ? host.name : 'Organiser', tiers: tiers.map(core.tierView)
     };
   });
@@ -93,7 +93,7 @@ module.exports = function publicRoutes(app) {
       const when = new Date(e.startsAt).toLocaleString('en-NG', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Lagos' });
       const desc = `${when} · ${e.venue}, ${e.city}` + (e.description ? ' — ' + e.description.replace(/\s+/g, ' ').slice(0, 110) : '');
       const img = e.imageId ? `${ctx.secure ? 'https' : 'http'}://${ctx.req.headers.host}/img/${e.imageId}` : '';
-      title = `${e.title} | Swipe`;
+      title = `${e.title} · Swipe`;
       meta = `<meta property="og:type" content="website"><meta property="og:site_name" content="Swipe">` +
         `<meta property="og:title" content="${escHtml(e.title)}"><meta property="og:description" content="${escHtml(desc)}">` +
         `<meta property="og:url" content="${escHtml(origin + '/e/' + e.id)}"><meta name="description" content="${escHtml(desc)}">` +
