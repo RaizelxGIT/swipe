@@ -78,7 +78,7 @@ export function TicketPage() {
   const url = e ? eventLink(e.id) : '';
   const text = e ? `I’m going to ${e.title} on ${fmtDate(e.startsAt)}. Get your ticket here: ${url}` : '';
   async function saveImage() {
-    try { const r = await saveTicketImage({ qr, event: e, ticket: t }); if (r === 'downloaded') toast('Ticket saved as a picture'); }
+    try { const r = await saveTicketImage({ qr, event: e, ticket: t }); if (r === 'downloaded') toast('Saved to your downloads'); }
     catch (er) { toast(er.message || 'Could not save the ticket'); }
   }
   function addToCalendar() {

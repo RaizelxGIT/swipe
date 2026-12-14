@@ -440,7 +440,7 @@ body.nobar .install{bottom:calc(86px + var(--sab))}
 .hint{color:var(--mut);font-size:.84rem;margin:0}
 .hint.bad{color:var(--bad)}
 .unitrow{display:grid;grid-template-columns:1fr auto;gap:10px}
-.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chipwrap{display:flex;flex-wrap:wrap;gap:8px}
 .varchip{border:1px dashed var(--line);background:#fff;border-radius:99px;padding:6px 12px;font-size:.82rem;font-family:ui-monospace,Menlo,monospace;cursor:pointer}
 .varchip:hover{border-color:var(--ink);color:var(--ink)}
 .mailprev{background:var(--wash);border-radius:14px;padding:14px 16px;white-space:pre-wrap;line-height:1.5}
@@ -582,6 +582,3 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator,input[type=date]::
 .skgrid{display:grid;gap:14px;margin-top:22px;grid-template-columns:1fr}
 .sk.card{height:150px;border-radius:22px}
 @media (min-width:700px){.skgrid{grid-template-columns:repeat(2,1fr)}}
-.wakebar{margin:0;border-radius:0;display:flex;gap:10px;justify-content:center;align-items:center;text-align:center;font-size:.9rem}
-.wakedot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--ink);animation:pulse 1s ease-in-out infinite}
-@keyframes pulse{50%{transform:scale(.55);opacity:.4}}

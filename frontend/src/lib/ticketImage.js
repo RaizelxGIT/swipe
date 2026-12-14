@@ -93,17 +93,12 @@ export async function renderTicketImage({ qr, event, ticket }) {
   return new Promise((res, rej) => cv.toBlob(b => (b ? res(b) : rej(new Error('Could not create the image.'))), 'image/png'));
 }
 
-// Saves the picture: on phones that can share files this opens the share sheet (Save Image, Photos, WhatsApp ...),
-// everywhere else it downloads a PNG.
+// Saves the picture straight to the device's downloads (on a phone it lands in Downloads / Files). No share sheet, no copy step.
 export async function saveTicketImage(args) {
   const blob = await renderTicketImage(args);
-  const name = `${args.ticket.code}.png`;
-  const file = new File([blob], name, { type: 'image/png' });
-  if (navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
-    try { await navigator.share({ files: [file], title: args.event ? args.event.title : 'Swipe ticket' }); return 'shared'; }
-    catch (e) { if (e && e.name === 'AbortError') return 'cancelled'; }
-  }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
-  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `swipe-ticket-${args.ticket.code}.png`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   return 'downloaded';
 }

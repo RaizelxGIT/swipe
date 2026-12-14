@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { Link, useLocation, useNavigate } from '../router.jsx';
 import { useSession } from '../session.jsx';
-import { onSlow } from '../api.js';
 import { useToast } from '../toast.jsx';
 import { acceptInstall, dismissInstall, showInstall, useInstall } from '../install.js';
 import Icon from './Icons.jsx';
@@ -83,13 +82,6 @@ function InstallBanner() {
   );
 }
 
-// Free hosting sleeps when idle; the first request after a quiet spell can take up to a minute. Say so instead of looking broken.
-function WakeBanner() {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => onSlow(setSlow), []);
-  return slow ? <div className="banner wakebar" role="status"><i className="wakedot" /> Waking the server up. The first load after a quiet spell can take up to a minute, then it’s quick.</div> : null;
-}
-
 // Shown to signed-in people whose email isn't confirmed yet. Tickets bought with that address only follow the account to other devices once it is.
 function VerifyBanner() {
   const { me } = useSession();
@@ -118,7 +110,6 @@ export default function Layout({ children }) {
   return (
     <>
       <Header />
-      <WakeBanner />
       <VerifyBanner />
       <main id="app" tabIndex={-1}>{children}</main>
       {hideBar ? null : <TabBar />}

@@ -233,13 +233,13 @@ function EmailTab() {
         <label>Subject<input maxLength={120} value={f.subject} onChange={e => edit({ subject: e.target.value })} placeholder="e.g. {{first_name}}, new limits for {{tier}} organisers" /></label>
         <label>Message<textarea ref={bodyRef} style={{ minHeight: 180 }} maxLength={5000} value={f.body} onChange={e => edit({ body: e.target.value })} placeholder={'Hi {{first_name}},\n\nYou are a {{tier}} organiser, so you can sell {{tickets_per_event}} tickets per event.'} /></label>
         <div><p className="hint" style={{ marginBottom: 8 }}>Tap to add personal details. Each person gets their own values.</p>
-          <div className="chips">{setup.variables.map(v => <button key={v.name} type="button" className="varchip" title={`${v.label}, e.g. ${v.example}`} onClick={() => insert(v.name)}>{`{{${v.name}}}`}</button>)}</div></div>
+          <div className="chipwrap">{setup.variables.map(v => <button key={v.name} type="button" className="varchip" title={`${v.label}, e.g. ${v.example}`} onClick={() => insert(v.name)}>{`{{${v.name}}}`}</button>)}</div></div>
       </div>
       <div className="panel">
         <h2>Who gets it</h2>
         <label>People<select value={f.scope} onChange={e => edit({ scope: e.target.value })}><option value="all">Everyone with an account</option><option value="organisers">Organisers (created at least one event)</option><option value="buyers">Ticket buyers (bought at least one ticket)</option></select></label>
         <div><p className="hint" style={{ marginBottom: 8 }}>Only these organiser tiers {f.tiers.length ? '' : '(none picked = all tiers)'}</p>
-          <div className="chips">{[1, 2, 3, 4, 5].map(n => <button key={n} type="button" className={`chip ${f.tiers.includes(n) ? 'on' : ''}`} onClick={() => toggleTier(n)}>{n} · {tierName(n)}</button>)}</div></div>
+          <div className="chipwrap">{[1, 2, 3, 4, 5].map(n => <button key={n} type="button" className={`chip ${f.tiers.includes(n) ? 'on' : ''}`} onClick={() => toggleTier(n)}>{n} · {tierName(n)}</button>)}</div></div>
         <label className="checkrow"><input type="checkbox" checked={f.serviceNotice} onChange={e => edit({ serviceNotice: e.target.checked })} /> <span>This is a service notice (send even to people who unsubscribed from announcements). Use it only for things people must know.</span></label>
         <p className="note">Announcements go to accounts only, not to guests who bought a ticket without signing up. They include an unsubscribe link.</p>
       </div>

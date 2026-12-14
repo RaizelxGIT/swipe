@@ -145,7 +145,7 @@ On the discovery page, **Filters > Save this search** keeps a search (words, cit
 
 - Pages you've opened before show instantly and refresh quietly in the background (stale-while-revalidate, `frontend/src/lib/cache.js` + `useAsync`). The saved copies are per signed-in person and are emptied when you log in or out, and after anything you change (a purchase, an edit, a refund). Money screens, edit forms and the cancel preview are never shown from a saved copy.
 - The events feed, who you are and the site config are also kept on the device, so the app opens straight away after a reload even while the server is asleep. The browser also keeps the app shell (service worker).
-- The page wakes the API as soon as it opens (`/api/health`), and says so if a request takes more than a few seconds ("Waking the server up…").
+- The page wakes the API as soon as it opens (`/api/health`).
 - Render's free plan still puts the API to sleep after about 15 minutes without traffic. To keep it awake, add a free monitor (for example UptimeRobot) that requests `https://your-api/api/health` every 5 minutes.
 
 ## Installing the app
