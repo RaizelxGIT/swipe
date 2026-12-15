@@ -1,4 +1,5 @@
 const { HttpError } = require('../lib/errors');
+const { LEGAL } = require('../lib/legal');
 const { str, email: emailOf } = require('../lib/validate');
 const { rid, hashPassword, verifyPassword, dummyHash, checkPassword } = require('../lib/security');
 
@@ -27,10 +28,12 @@ module.exports = function authRoutes(app) {
     const name = str(ctx.body.name, { min: 2, max: 60, name: 'Name' });
     const email = emailOf(ctx.body.email);
     const password = checkPassword(ctx.body.password, email);
+    if (ctx.body.acceptTerms !== true) throw new HttpError(400, 'Please agree to the Terms and Privacy Policy to create an account.');
     if (await cols.users.findOne({ email }, P)) throw new HttpError(409, 'An account with this email already exists. Log in instead.');
-    const user = { id: rid(8), name, email, passwordHash: await hashPassword(password), googleId: null, tier: 1, role: 'user', emailVerified: false, marketingOptOut: false, createdAt: new Date(), lastLoginAt: new Date() };
+    const user = { id: rid(8), name, email, termsVersion: LEGAL.terms, termsAcceptedAt: new Date(), passwordHash: await hashPassword(password), googleId: null, tier: 1, role: 'user', emailVerified: false, marketingOptOut: false, createdAt: new Date(), lastLoginAt: new Date() };
     try { await cols.users.insertOne({ ...user }); }
     catch (e) { if (e && e.code === 11000) throw new HttpError(409, 'An account with this email already exists. Log in instead.'); throw e; }
+    await cols.legalAcceptances.insertOne({ userId: user.id, kind: 'terms', version: LEGAL.terms, at: new Date(), via: 'signup' });
     await startSession(ctx, user.id);
     app.notify.safe('signup code', () => sendCode({ email, name, userId: user.id, purpose: 'verify' })); // the page then asks for the code; "Resend" is there if this fails
     ctx.json(201, { user: core.publicUser(user) });
@@ -80,6 +83,27 @@ module.exports = function authRoutes(app) {
     user = { ...user, ...patch };
     await startSession(ctx, user.id);
     return { user: core.publicUser(user) };
+  });
+
+  // Accepting the current documents: the general Terms and Privacy Policy, and (to host) the Organiser Terms.
+  // The page sends the version it showed, so a person can only ever accept the text they were looking at.
+  router.post('/api/auth/accept-terms', async ctx => {
+    if (!ctx.user) throw new HttpError(401, 'Please log in');
+    limit(ctx, 'accept-terms', 20, 3600000, ctx.user.id);
+    const set = {}, logs = [], now = new Date();
+    if (ctx.body.terms !== undefined) {
+      if (ctx.body.terms !== LEGAL.terms) throw new HttpError(409, 'The Terms were just updated. Reload the page and read the new version.');
+      set.termsVersion = LEGAL.terms; set.termsAcceptedAt = now; logs.push({ userId: ctx.user.id, kind: 'terms', version: LEGAL.terms, at: now, via: 'prompt' });
+    }
+    if (ctx.body.organiser !== undefined) {
+      if (ctx.body.organiser !== LEGAL.organiser) throw new HttpError(409, 'The Organiser Terms were just updated. Reload the page and read the new version.');
+      set.organiserTermsVersion = LEGAL.organiser; set.organiserTermsAcceptedAt = now; logs.push({ userId: ctx.user.id, kind: 'organiser', version: LEGAL.organiser, at: now, via: 'prompt' });
+    }
+    if (!logs.length) throw new HttpError(400, 'Nothing to accept');
+    await cols.users.updateOne({ id: ctx.user.id }, { $set: set });
+    for (const l of logs) await cols.legalAcceptances.insertOne(l);
+    const u = await cols.users.findOne({ id: ctx.user.id }, P);
+    return { user: core.publicUser(u) };
   });
 
   /* ----- verify your email with a one-time code ----- */

@@ -6,7 +6,7 @@ Plain Node (no web framework), MongoDB, Paystack. Only two npm dependencies: `mo
 npm install
 npm run demo        # in-memory database with demo data, http://localhost:3000
 npm run dev         # same as demo; use `npm start` with a real MONGODB_URI
-npm test            # 87 tests
+npm test            # 90 tests
 npm run make-admin -- you@example.com
 ```
 

@@ -132,6 +132,7 @@ function Kyc({ d, onDone }) {
           </div>
         </div>
         <p className="err" id="kerr" role="alert">{err}</p>
+        <p className="hint">By submitting, you consent to Swipe processing your ID photo and live selfie check (including face data) to verify your identity and prevent fraud. See the <Link to="/privacy" target="_blank">Privacy Policy</Link>. You can withdraw consent by contacting us.</p>
         <div><button className="btn" type="submit" disabled={busy}>{busy ? 'Uploading…' : 'Submit for review'}</button></div>
       </form>
       {camera ? <SelfieCheck onClose={() => setCamera(false)} onDone={r => { setSelfie(r); setCamera(false); setErr(''); }} /> : null}

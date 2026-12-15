@@ -108,6 +108,16 @@ Paystack's own switch does this: **Dashboard > Settings > Preferences > Transact
 - **Organiser cancels the event:** every buyer gets the ticket price **and** the processing fee back, and the organiser carries the fee.
 - With the switch off (and for Interswitch) nothing is added at checkout and the older rule applies: the buyer's refund is reduced by the non-refundable fee share.
 
+## Legal documents and acceptance
+
+Four documents live at `/terms` (Terms of Service), `/privacy` (Privacy Policy, written around Nigeria's NDPA 2023), `/ticket-terms` (buyers) and `/organiser-terms` (hosts). They are linked from every page's footer.
+
+- **Before launch:** fill in your company name, address and emails in `frontend/src/lib/legal.js` (shown as `[...]` placeholders), and have a Nigerian lawyer read all four. They are a solid standard starting point, not legal advice.
+- **Sign up:** the box must be ticked (server refuses otherwise). **Sign in:** a notice with links; everyone who hasn't accepted the current version (new Google accounts, or after you change the text) gets a blocking prompt. **Hosting:** organisers must accept the Organiser Terms; the server refuses event, payout and account changes until they have.
+- **Every purchase** (paid or free) needs the buyer's tick, and the order stores the document version, the time and the refund policy they were shown (`termsVersion`, `termsAcceptedAt`, `refundSnapshot`). Acceptances are also logged in `legalAcceptances`.
+- **Changing a document:** edit the text in `frontend/src/pages/Legal.jsx` and bump the date in `backend/lib/legal.js`; everybody is then asked to accept again.
+- Organiser ID and selfie verification shows a consent line (face data is sensitive personal data).
+
 ## Swipe's fee (5%)
 
 Swipe keeps `SWIPE_FEE_PERCENT` (default 5) of the ticket price of every paid ticket. Buyers pay nothing extra for it; it comes out of the organiser's earnings the moment the sale is booked, so it can never be withdrawn by the organiser.
@@ -130,6 +140,10 @@ Swipe keeps `SWIPE_FEE_PERCENT` (default 5) of the ticket price of every paid ti
 ## Security notes
 
 Everything the browser sends is validated server-side; amounts are always computed on the server. On top of that: CSRF header + origin checks, strict CSP, HSTS, per-IP and per-account rate limits (plus a ceiling of 120 changes a minute per signed-in account), scrypt passwords, hashed session tokens (10 devices per account, all ended on password reset), AES-256-GCM for ID and bank details, signed webhooks with amount re-verified against the gateway, idempotent ledger entries, request bodies are checked for database operators (`$ne`), dotted keys and prototype pollution, slow/oversized requests are cut off, and the server logs rather than crashes on a forgotten promise. In production the server refuses to start without `APP_URL` (https) and a valid `DATA_KEY`. Remaining manual steps: set `TRUST_PROXY` for your host, keep `PAYSTACK_SECRET_KEY` and `DATA_KEY` out of git, turn on MongoDB backups, and keep the Paystack balance topped up so cancellation refunds can go out.
+
+## Door scanning
+
+After every scan the screen shows a full-screen verdict: green (admit), amber (already used, with the time), red (do not admit), with a sound and a vibration. The camera pauses behind it and starts looking again when you tap "Scan next ticket" (admitted tickets continue by themselves after about 3 seconds; anything else waits for a tap).
 
 ## Event dates and refund policy
 
@@ -172,4 +186,4 @@ The site is mobile-first: bottom tab bar, search with filters in a sheet, a date
 
 ## Tests
 
-`npm test` runs 87 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.
+`npm test` runs 90 backend tests (auth, CSRF/CORS, checkout with both gateways, refunds, cancellation, tiers, KYC and the selfie check, payouts, admin, hosting the built site) and 13 frontend tests for the selfie-check decision logic, using a synthetic face (turns, blinks, mouth, held-up photos, jitter). See `backend/README.md` for what the API guarantees and the security measures.

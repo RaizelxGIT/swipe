@@ -91,11 +91,13 @@ async function setup(config = {}, { interswitch: iswOpts } = {}) {
   async function signup(name, { tier, role } = {}) {
     const email = `${name.toLowerCase().replace(/\W/g, '')}${++n}@example.com`;
     const c = new Client();
-    const r = await c.post('/api/auth/signup', { name, email, password: PW });
+    const r = await c.post('/api/auth/signup', { acceptTerms: true, name, email, password: PW });
     if (r.status !== 201) throw new Error('signup failed ' + JSON.stringify(r.body));
     const set = {}; if (tier) set.tier = tier; if (role) set.role = role;
     if (Object.keys(set).length) await srv.cols.users.updateOne({ email }, { $set: set });
     c.email = email; c.id = r.body.user.id;
+    // every test organiser has accepted the Organiser Terms, like a real one before hosting
+    await c.post('/api/auth/accept-terms', { organiser: require('../lib/legal').LEGAL.organiser });
     return c;
   }
   const future = days => new Date(Date.now() + days * 86400000 + 3600000).toISOString().slice(0, 16);
@@ -109,7 +111,7 @@ async function setup(config = {}, { interswitch: iswOpts } = {}) {
   // buy `qty` tickets (verify immediately when paid)
   async function buy(ev, tierName, qty = 1, who = 'Tola Bello') {
     const c = new Client(); const email = who.toLowerCase().replace(/\W/g, '') + '@example.com';
-    const o = await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers[tierName], quantity: qty, name: who, email });
+    const o = await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers[tierName], quantity: qty, name: who, email });
     if (o.status !== 200) throw new Error('order failed ' + JSON.stringify(o.body));
     if (o.body.tickets) return { email, codes: o.body.tickets.map(t => t.code), client: c };
     const v = await c.post(`/api/orders/${o.body.reference}/verify`);

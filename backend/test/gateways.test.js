@@ -8,7 +8,7 @@ const PNG = 'data:image/png;base64,' + Buffer.concat([Buffer.from([0x89, 0x50, 0
 before(async () => { T = await setup({ appUrl: 'https://swipe.test' }); });
 after(async () => { await T.close(); });
 
-const order = (ev, gateway, qty = 1, tier = 'Basic') => new T.Client().post('/api/orders', { eventId: ev.id, tierId: ev.tiers[tier], quantity: qty, name: 'Ada Obi', email: 'ada@example.com', ...(gateway ? { gateway } : {}) });
+const order = (ev, gateway, qty = 1, tier = 'Basic') => new T.Client().post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers[tier], quantity: qty, name: 'Ada Obi', email: 'ada@example.com', ...(gateway ? { gateway } : {}) });
 
 test('config lists the gateways that are set up; Paystack stays the default', async () => {
   const cfg = (await new T.Client().get('/api/config')).body;
@@ -147,7 +147,7 @@ test('without Interswitch refund credentials a refund is queued for an admin ins
   try {
     const host = await M.signup('Manual Host'); const ev = await M.createEvent(host);
     const place = async () => {
-      const c = new M.Client(); const o = await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Ada Obi', email: 'ada@example.com', gateway: 'interswitch' });
+      const c = new M.Client(); const o = await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Ada Obi', email: 'ada@example.com', gateway: 'interswitch' });
       M.log.iswPaid.set(o.body.reference, { code: '00', amount: 400000, paymentId: 6100200 });
       await M.iswReturn({ txnref: o.body.reference });
       return { ref: o.body.reference, code: (await M.srv.cols.tickets.findOne({ orderRef: o.body.reference })).code };
@@ -182,7 +182,7 @@ test('Interswitch off: it is hidden from the config and refused at checkout', as
   try {
     assert.deepEqual((await new P.Client().get('/api/config')).body.gateways, [{ id: 'paystack', label: 'Paystack' }]);
     const host = await P.signup('Only Paystack'); const ev = await P.createEvent(host);
-    const r = await new P.Client().post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Ada Obi', email: 'a@b.co', gateway: 'interswitch' });
+    const r = await new P.Client().post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Ada Obi', email: 'a@b.co', gateway: 'interswitch' });
     assert.equal(r.status, 400); assert.match(r.body.error, /isn’t available/);
     assert.equal((await P.iswWebhook('TRANSACTION.COMPLETED', {})).status, 401);
   } finally { await P.close(); }

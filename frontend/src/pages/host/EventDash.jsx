@@ -166,44 +166,115 @@ function AttendeesTab({ event }) {
 }
 
 /* ---------- door check-in ---------- */
+// Every scan ends in a full-screen verdict (green admit / amber already used / red do not admit) with a sound and a buzz, so the person
+// at the door can't miss it. The camera is paused behind it and starts looking again when you continue.
+const VERDICT = {
+  ok: { title: 'Admit', sub: 'Valid ticket' },
+  warn: { title: 'Already used', sub: 'Do not admit without checking' },
+  bad: { title: 'Do not admit', sub: '' }
+};
+const VerdictIcon = ({ kind }) => (
+  <svg viewBox="0 0 120 120" width="120" height="120" aria-hidden="true" className="vicon">
+    <circle cx="60" cy="60" r="54" fill="none" stroke="currentColor" strokeWidth="6" opacity=".35" />
+    {kind === 'ok' ? <path d="M34 62l17 17 36-38" fill="none" stroke="currentColor" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round" />
+      : kind === 'warn' ? <path d="M60 32v34M60 84v2" fill="none" stroke="currentColor" strokeWidth="11" strokeLinecap="round" />
+      : <path d="M40 40l40 40M80 40L40 80" fill="none" stroke="currentColor" strokeWidth="11" strokeLinecap="round" />}
+  </svg>
+);
+
 function CheckinTab({ event, total, initial }) {
   const toast = useToast();
   const [checked, setChecked] = useState(initial);
-  const [result, setResult] = useState({ cls: '', msg: '' });
+  const [verdict, setVerdict] = useState(null);
   const [manual, setManual] = useState('');
   const [camOn, setCamOn] = useState(false);
   const video = useRef(null);
   const stream = useRef(null);
   const timer = useRef(null);
   const checkedRef = useRef(initial);
+  const audio = useRef(null);
+  const busy = useRef(false);
+  const auto = useRef(null);
 
-  const check = async code => {
+  // a short beep pattern per verdict (made with the browser's own audio, nothing to download)
+  function sound(kind) {
+    try {
+      const ctx = audio.current || (audio.current = new (window.AudioContext || window.webkitAudioContext)());
+      if (ctx.state === 'suspended') ctx.resume();
+      const beeps = kind === 'ok' ? [[880, 0, .12], [1320, .14, .2]] : kind === 'warn' ? [[660, 0, .16], [660, .22, .16]] : [[200, 0, .5]];
+      for (const [f, at, len] of beeps) {
+        const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;
+        o.type = kind === 'bad' ? 'sawtooth' : 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.4, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+        o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + len + 0.02);
+      }
+    } catch { /* no audio: the colour still says it */ }
+    try { navigator.vibrate && navigator.vibrate(kind === 'ok' ? [90] : kind === 'warn' ? [140, 90, 140] : [450]); } catch { /* not supported */ }
+  }
+
+  const pauseCamera = () => { clearInterval(timer.current); timer.current = null; if (video.current) video.current.pause(); };
+  const check = async (code, fromCamera) => {
+    if (busy.current) return;
+    busy.current = true;
+    if (fromCamera) pauseCamera();
+    let v;
     try {
       const r = await api(`/api/host/events/${encodeURIComponent(event.id)}/scan`, { method: 'POST', body: { code } });
-      if (r.status === 'refunded') setResult({ cls: 'bad', msg: `Refunded: ${r.ticket.name}. Do not admit.` });
-      else if (r.status === 'valid') { checkedRef.current += 1; setChecked(checkedRef.current); setResult({ cls: 'ok', msg: `Valid: ${r.ticket.name} (${r.ticket.tierName})` }); }
-      else setResult({ cls: 'warn', msg: `Already used: ${r.ticket.name}, ${fmtClock(r.ticket.usedAt)}` });
-    } catch (err) { setResult({ cls: 'bad', msg: err.message }); }
+      if (r.status === 'refunded') v = { kind: 'bad', name: r.ticket.name, tier: r.ticket.tierName, code: r.ticket.code, note: 'This ticket was refunded or the event was cancelled.' };
+      else if (r.status === 'valid') { checkedRef.current += 1; setChecked(checkedRef.current); v = { kind: 'ok', name: r.ticket.name, tier: r.ticket.tierName, code: r.ticket.code, note: '' }; }
+      else v = { kind: 'warn', name: r.ticket.name, tier: r.ticket.tierName, code: r.ticket.code, note: `Checked in at ${fmtClock(r.ticket.usedAt)}` };
+    } catch (err) { v = { kind: 'bad', name: '', tier: '', code: '', note: err.message }; }
+    sound(v.kind);
+    setVerdict({ ...v, at: Date.now(), camera: !!fromCamera });
   };
+
+  // Continue: close the verdict and let the camera look for the next ticket.
+  const next = () => {
+    clearTimeout(auto.current);
+    const resume = verdict && verdict.camera;
+    setVerdict(null); busy.current = false;
+    if (resume && stream.current) { const v = video.current; v.play().then(() => startLooking()).catch(() => startLooking()); }
+  };
+  // admitted tickets move on by themselves after a moment; anything odd waits for a tap
+  useEffect(() => {
+    if (!verdict || verdict.kind !== 'ok') return undefined;
+    auto.current = setTimeout(next, 3200);
+    return () => clearTimeout(auto.current);
+  }, [verdict]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!verdict) return undefined;
+    const onKey = e => { if (e.key === 'Escape' || e.key === 'Enter') next(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [verdict]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const stop = () => { clearInterval(timer.current); timer.current = null; if (stream.current) { stream.current.getTracks().forEach(t => t.stop()); stream.current = null; } };
-  useEffect(() => stop, []); // stop the camera when leaving the tab
+  useEffect(() => () => { stop(); clearTimeout(auto.current); if (audio.current) audio.current.close().catch(() => {}); }, []); // leaving the tab turns everything off
+
+  function startLooking() {
+    const v = video.current;
+    if (!v || !stream.current) return;
+    clearInterval(timer.current);
+    const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
+    timer.current = setInterval(() => {
+      if (!v.videoWidth || !window.jsQR || busy.current) return;
+      c.width = v.videoWidth; c.height = v.videoHeight; x.drawImage(v, 0, 0);
+      const img = x.getImageData(0, 0, c.width, c.height);
+      const r = window.jsQR(img.data, c.width, c.height);
+      if (r && r.data) check(r.data, true);
+    }, 250);
+  }
 
   async function toggleCamera() {
-    if (camOn) { stop(); setCamOn(false); return; }
+    if (camOn) { stop(); setCamOn(false); setVerdict(null); busy.current = false; return; }
     try {
       await loadScript('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js');
       stream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
     } catch { return toast('Camera unavailable. Type the ticket code instead.'); }
+    // created here, on a tap, because browsers only allow sound after one
+    try { audio.current = audio.current || new (window.AudioContext || window.webkitAudioContext)(); audio.current.resume(); } catch { /* ignore */ }
     const v = video.current; v.srcObject = stream.current; await v.play(); setCamOn(true);
-    const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
-    let last = '', lastAt = 0;
-    timer.current = setInterval(() => {
-      if (!v.videoWidth || !window.jsQR) return;
-      c.width = v.videoWidth; c.height = v.videoHeight; x.drawImage(v, 0, 0);
-      const img = x.getImageData(0, 0, c.width, c.height);
-      const r = window.jsQR(img.data, c.width, c.height);
-      if (r && r.data && (r.data !== last || Date.now() - lastAt > 4000)) { last = r.data; lastAt = Date.now(); check(r.data); }
-    }, 250);
+    busy.current = false; startLooking();
   }
 
   return (
@@ -213,12 +284,26 @@ function CheckinTab({ event, total, initial }) {
         <p className="note" id="count">{checked} of {total} checked in</p>
         <video id="cam" className="scan" ref={video} playsInline muted style={{ display: camOn ? 'block' : 'none' }} />
         <button className="btn ghost" id="camBtn" type="button" onClick={toggleCamera}>{camOn ? 'Stop camera' : 'Start camera'}</button>
-        <div id="res" className={`result ${result.cls}`} role="status">{result.msg}</div>
-        <form id="manual" className="inline" onSubmit={e => { e.preventDefault(); check(manual); setManual(''); }}>
+        <form id="manual" className="inline" onSubmit={e => { e.preventDefault(); check(manual, false).then(() => setManual('')); }}>
           <input name="code" placeholder="Or type a code, e.g. SWP-…" autoComplete="off" required maxLength={30} value={manual} onChange={e => setManual(e.target.value)} /><button className="btn" type="submit">Check</button>
         </form>
       </div>
-      <div><p className="note">Each ticket works once. Scanning a used ticket shows when it was checked in, and tickets for other events are rejected.</p></div>
+      <div><p className="note">Each ticket works once. After every scan you get a full-screen result with a sound: green to admit, amber if it was already used, red if it must not be admitted. Tap to scan the next one (admitted tickets continue by themselves after a few seconds).</p></div>
+      {verdict ? (
+        <div className={`verdict ${verdict.kind}`} role="alertdialog" aria-live="assertive" aria-label={VERDICT[verdict.kind].title}>
+          <div className="vbody">
+            <VerdictIcon kind={verdict.kind} />
+            <h2>{VERDICT[verdict.kind].title}</h2>
+            {verdict.name ? <p className="vname">{verdict.name}</p> : null}
+            {verdict.tier ? <p className="vtier">{verdict.tier}</p> : null}
+            {verdict.code ? <p className="vcode">{verdict.code}</p> : null}
+            {verdict.note || VERDICT[verdict.kind].sub ? <p className="vnote">{verdict.note || VERDICT[verdict.kind].sub}</p> : null}
+            <p className="vcount">{checked} of {total} checked in</p>
+          </div>
+          <button type="button" className="vbtn" autoFocus onClick={next}>{verdict.camera ? 'Scan next ticket' : 'Done'}</button>
+          {verdict.kind === 'ok' ? <i className="vbar" key={verdict.at} /> : null}
+        </div>
+      ) : null}
     </div>
   );
 }

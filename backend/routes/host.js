@@ -11,7 +11,8 @@ const stats = require('../lib/stats');
 module.exports = function hostRoutes(app) {
   const { router, cols, core, limit, refunds } = app;
   const P = core.P;
-  const auth = ctx => { if (!ctx.user) throw new HttpError(401, 'Please log in'); };
+  // Reading is always allowed; changing anything needs the current Terms and Organiser Terms to have been accepted.
+  const auth = ctx => { if (!ctx.user) throw new HttpError(401, 'Please log in'); if (ctx.req.method !== 'GET') core.assertHostTerms(ctx.user); };
   const userTier = ctx => tierById(ctx.user.tier);
 
   async function ownEvent(ctx) {

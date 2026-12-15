@@ -18,6 +18,7 @@ export default function Auth() {
   const [f, setF] = useState({ name: '', email: '', password: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [agree, setAgree] = useState(false);
   const gbtn = useRef(null);
   // New email sign-ups get a code by email; the confirm page comes first, and can be skipped. Google accounts are already verified.
   const done = user => {
@@ -48,16 +49,19 @@ export default function Auth() {
       {cfg.googleClientId ? <><div id="gbtn" ref={gbtn} /><div className="or">or use your email</div></> : null}
       <form id="af" className="stack" noValidate onSubmit={async ev => {
         ev.preventDefault(); setErr(''); setBusy(true);
-        try { const body = { email: f.email, password: f.password }; if (signup) body.name = f.name; done((await api('/api/auth/' + (signup ? 'signup' : 'login'), { method: 'POST', body })).user); }
+        try { const body = { email: f.email, password: f.password }; if (signup) { body.name = f.name; body.acceptTerms = true; } done((await api('/api/auth/' + (signup ? 'signup' : 'login'), { method: 'POST', body })).user); }
         catch (e) { setErr(e.message); setBusy(false); }
       }}>
         {signup ? <label>Your name<input name="name" autoComplete="name" required maxLength={60} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></label> : null}
         <label>Email<input name="email" type="email" inputMode="email" autoComplete="email" required maxLength={254} value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></label>
         <label>Password{signup ? <> <small>at least 10 characters</small></> : null}<input name="password" type="password" autoComplete={signup ? 'new-password' : 'current-password'} required maxLength={128} value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></label>
+        {signup ? <label className="agree"><input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} /> <span>I’m 18 or over, and I agree to the <Link to="/terms" target="_blank">Terms of Service</Link> and <Link to="/privacy" target="_blank">Privacy Policy</Link>.</span></label> : null}
         <p className="err" id="err" role="alert">{err}</p>
-        <button className="btn block big" type="submit" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}</button>
+        <button className="btn block big" type="submit" disabled={busy || (signup && !agree)}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}</button>
         {signup ? null : <p className="note" style={{ textAlign: 'center' }}><Link to="/forgot">Forgot your password?</Link></p>}
       </form>
+      {signup ? null : <p className="hint" style={{ textAlign: 'center' }}>By logging in you agree to our <Link to="/terms" target="_blank">Terms of Service</Link> and <Link to="/privacy" target="_blank">Privacy Policy</Link>.</p>}
+      {signup && cfg.googleClientId ? <p className="hint" style={{ textAlign: 'center' }}>Continuing with Google also means you agree to the <Link to="/terms" target="_blank">Terms</Link> and <Link to="/privacy" target="_blank">Privacy Policy</Link>; you’ll be asked to confirm.</p> : null}
       <p className="note" style={{ textAlign: 'center' }}>{signup ? <>Already have an account? <Link to={other}>Log in</Link></> : <>New here? <Link to={other}>Create an organiser account</Link></>}</p>
     </div>
   );

@@ -21,7 +21,8 @@ const namesMatch = (a, b) => { const x = new Set(norm(a)), y = norm(b); return y
 module.exports = function accountRoutes(app) {
   const { router, cols, core, limit, paystack, vault } = app;
   const P = core.P;
-  const auth = ctx => { if (!ctx.user) throw new HttpError(401, 'Please log in'); };
+  // Reading is always allowed; changing anything needs the current Terms and Organiser Terms to have been accepted.
+  const auth = ctx => { if (!ctx.user) throw new HttpError(401, 'Please log in'); if (ctx.req.method !== 'GET') core.assertHostTerms(ctx.user); };
   const naira = k => Math.round(k) / 100;
 
   async function accountSnapshot(userId) {

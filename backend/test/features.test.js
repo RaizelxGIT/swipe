@@ -47,7 +47,7 @@ test('mailer: Resend payload, inline attachment, idempotency key, retries, batch
 /* ---------------- one-time codes ---------------- */
 test('signup emails a code; the code verifies the email once and only once', async () => {
   const c = new T.Client(); const email = 'otp1@example.com';
-  const r = await c.post('/api/auth/signup', { name: 'Otp One', email, password: T.PW });
+  const r = await c.post('/api/auth/signup', { acceptTerms: true, name: 'Otp One', email, password: T.PW });
   assert.equal(r.status, 201); assert.equal(r.body.user.emailVerified, false);
   assert.ok(await T.waitFor(() => code(email)), 'a code was emailed');
   const good = code(email);
@@ -62,7 +62,7 @@ test('signup emails a code; the code verifies the email once and only once', asy
 
 test('codes lock after 5 wrong guesses, and resending is throttled', async () => {
   const c = new T.Client(); const email = 'otp2@example.com';
-  await c.post('/api/auth/signup', { name: 'Otp Two', email, password: T.PW });
+  await c.post('/api/auth/signup', { acceptTerms: true, name: 'Otp Two', email, password: T.PW });
   await T.waitFor(() => code(email));
   const good = code(email); const wrong = good === '123456' ? '654321' : '123456';
   for (let i = 0; i < 5; i++) assert.equal((await c.post('/api/auth/verify-email', { code: wrong })).status, 400);
@@ -171,12 +171,12 @@ test('fee passing: webhook without requested_amount falls back to Paystack verif
     const host = await T.signup('Hook Host');
     const ev = await T.createEvent(host);
     const c = new T.Client();
-    const o = await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Hook Buyer', email: 'hook@example.com' });
+    const o = await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Hook Buyer', email: 'hook@example.com' });
     const fee = estimatePassedFeeKobo(400000);
     await T.webhook('charge.success', { status: 'success', reference: o.body.reference, amount: 400000 + fee, currency: 'NGN', fees: fee });
     assert.ok(await T.waitFor(async () => (await T.srv.cols.orders.findOne({ ref: o.body.reference })).status === 'paid'));
     // a payment short of the ticket price is not accepted, fee or no fee
-    const o2 = await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Short', email: 'short@example.com' });
+    const o2 = await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Short', email: 'short@example.com' });
     const { confirmPaid } = T.srv.core;
     await assert.rejects(() => confirmPaid(o2.body.reference, { amount: 390000, currency: 'NGN', fees: 0, requestedAmount: 390000 }), /does not match/);
     await assert.rejects(() => confirmPaid(o2.body.reference, { amount: 400000, currency: 'NGN', fees: 0, requestedAmount: 300000 }), /does not match/);
@@ -310,7 +310,7 @@ test('logged-in buyers see their tickets on another device; unverified emails ca
   const host = await T.signup('Wallet Host');
   const ev = await T.createEvent(host);
   const laptop = await T.signup('Wallet Buyer');
-  const o = await laptop.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Wallet Buyer', email: 'other-address@example.com' });
+  const o = await laptop.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Wallet Buyer', email: 'other-address@example.com' });
   const code1 = o.body.tickets[0].code;
   const phone = new T.Client(); await phone.post('/api/auth/login', { email: laptop.email, password: T.PW });
   const mine = (await phone.get('/api/tickets/mine')).body;
@@ -318,7 +318,7 @@ test('logged-in buyers see their tickets on another device; unverified emails ca
   assert.equal((await new T.Client().get('/api/tickets/mine')).status, 401);
   // a guest purchase with the account's email address
   const guest = new T.Client();
-  const g = await guest.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Wallet Buyer', email: laptop.email });
+  const g = await guest.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Wallet Buyer', email: laptop.email });
   const code2 = g.body.tickets[0].code;
   assert.equal((await phone.get('/api/tickets/mine')).body.tickets.length, 1, 'unverified email does not unlock tickets bought as a guest');
   await T.waitFor(() => code(laptop.email));
@@ -327,7 +327,7 @@ test('logged-in buyers see their tickets on another device; unverified emails ca
   assert.deepEqual(after, [code1, code2].sort(), 'verified email: guest tickets show up too');
   // claiming a code kept on this device
   const other = await T.signup('Claimer');
-  const g2 = await new T.Client().post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Someone', email: 'someone-else@example.com' });
+  const g2 = await new T.Client().post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Someone', email: 'someone-else@example.com' });
   const code3 = g2.body.tickets[0].code;
   assert.equal((await other.post('/api/tickets/claim', { codes: [code3, 'SWP-NOPE'] })).body.claimed, 1);
   assert.equal((await other.post('/api/tickets/claim', { codes: [code3] })).body.claimed, 0);
@@ -419,4 +419,59 @@ test('saved searches: per account, validated, merged from a device, capped', asy
   assert.equal((await h.get('/api/presets')).body.presets.length, 1);
   for (let i = 0; i < 12; i++) await h.post('/api/presets', { name: 'Extra ' + i, filters: { q: 'e' + i } });
   assert.equal((await h.post('/api/presets', { name: 'One too many', filters: { q: 'z' } })).status, 409);
+});
+
+/* ---------------- legal: terms, privacy, per-purchase agreement ---------------- */
+test('legal: signup needs the box ticked, and the acceptance is recorded with the version', async () => {
+  const { LEGAL } = require('../lib/legal');
+  const cfg = (await new T.Client().get('/api/config')).body;
+  assert.deepEqual(cfg.legal, LEGAL);
+  const c = new T.Client();
+  const no = await c.post('/api/auth/signup', { name: 'No Tick', email: 'notick@example.com', password: T.PW });
+  assert.equal(no.status, 400); assert.match(no.body.error, /Terms and Privacy/);
+  assert.equal((await c.post('/api/auth/signup', { name: 'No Tick', email: 'notick@example.com', password: T.PW, acceptTerms: 'yes' })).status, 400, 'only a real true counts');
+  const ok = await c.post('/api/auth/signup', { name: 'Ticked', email: 'ticked@example.com', password: T.PW, acceptTerms: true });
+  assert.equal(ok.status, 201); assert.equal(ok.body.user.needsTerms, false);
+  const row = await T.srv.cols.users.findOne({ email: 'ticked@example.com' });
+  assert.equal(row.termsVersion, LEGAL.terms); assert.ok(row.termsAcceptedAt);
+  assert.equal(await T.srv.cols.legalAcceptances.countDocuments({ userId: row.id, kind: 'terms', version: LEGAL.terms }), 1);
+});
+
+test('legal: people who have not accepted the current text are asked, and cannot host until they do', async () => {
+  const { LEGAL } = require('../lib/legal');
+  const h = await T.signup('Old Terms');
+  // pretend the Terms changed since they last agreed
+  await T.srv.cols.users.updateOne({ email: h.email }, { $set: { termsVersion: '2020-01-01', organiserTermsVersion: '2020-01-01' } });
+  const me = (await h.get('/api/auth/me')).body.user;
+  assert.equal(me.needsTerms, true); assert.equal(me.needsOrganiserTerms, true);
+  const blocked = await h.post('/api/host/events', T.eventBody({ publish: false }));
+  assert.equal(blocked.status, 403); assert.equal(blocked.body.code, 'terms_required');
+  assert.equal((await h.get('/api/host/events')).status, 200, 'looking is still fine');
+  assert.equal((await h.post('/api/auth/accept-terms', {})).status, 400);
+  assert.equal((await h.post('/api/auth/accept-terms', { terms: '2020-01-01' })).status, 409, 'you can only accept the text you were shown');
+  assert.equal((await h.post('/api/auth/accept-terms', { terms: LEGAL.terms })).status, 200);
+  assert.equal((await h.post('/api/host/events', T.eventBody({ publish: false }))).status, 403, 'organiser terms still outstanding');
+  const done = await h.post('/api/auth/accept-terms', { organiser: LEGAL.organiser });
+  assert.equal(done.body.user.needsTerms, false); assert.equal(done.body.user.needsOrganiserTerms, false);
+  assert.equal((await h.post('/api/host/events', T.eventBody({ publish: false }))).status, 201);
+  assert.equal((await new T.Client().post('/api/auth/accept-terms', { terms: LEGAL.terms })).status, 401);
+});
+
+test('legal: every purchase records what the buyer agreed to, including the refund policy they saw', async () => {
+  const { LEGAL } = require('../lib/legal');
+  const host = await T.signup('Agree Host');
+  const ev = await T.createEvent(host, { refund: { mode: 'end' } });
+  const c = new T.Client();
+  const body = { eventId: ev.id, tierId: ev.tiers.Free, quantity: 1, name: 'Agrees Fully', email: 'agrees@example.com' };
+  assert.equal((await c.post('/api/orders', body)).status, 400, 'no agreement, no ticket');
+  assert.equal((await c.post('/api/orders', { ...body, acceptTerms: 'true' })).status, 400);
+  const ok = await c.post('/api/orders', { ...body, acceptTerms: true });
+  assert.equal(ok.status, 200);
+  const t = await T.srv.cols.tickets.findOne({ code: ok.body.tickets[0].code });
+  const o = await T.srv.cols.orders.findOne({ ref: t.orderRef });
+  assert.equal(o.termsVersion, LEGAL.terms); assert.ok(o.termsAcceptedAt);
+  assert.equal(o.refundSnapshot.mode, 'end'); assert.ok(o.refundSnapshot.deadline);
+  const paid = await c.post('/api/orders', { ...body, tierId: ev.tiers.Basic, acceptTerms: true });
+  assert.equal(paid.status, 200);
+  assert.equal((await T.srv.cols.orders.findOne({ ref: paid.body.reference })).termsVersion, LEGAL.terms);
 });

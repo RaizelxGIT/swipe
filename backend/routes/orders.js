@@ -38,7 +38,7 @@ module.exports = function orderRoutes(app) {
       } else gateway = gateways.pick();
     }
     const urls = { web: `${app.origin(ctx)}/pay/return`, api: `${app.apiOrigin(ctx)}/api/pay/interswitch/return` };
-    const out = await core.createOrder({ event, tier, quantity, name, email, gateway, urls, buyerId: ctx.user ? ctx.user.id : null });
+    const out = await core.createOrder({ event, tier, quantity, name, email, gateway, urls, buyerId: ctx.user ? ctx.user.id : null, acceptedTerms: b.acceptTerms === true });
     if (out.tickets) return { tickets: out.tickets.map(t => ({ code: t.code })) };
     return out;
   });

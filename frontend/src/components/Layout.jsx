@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { api } from '../api.js';
 import { Link, useLocation, useNavigate } from '../router.jsx';
 import { useSession } from '../session.jsx';
 import { useToast } from '../toast.jsx';
@@ -82,6 +83,54 @@ function InstallBanner() {
   );
 }
 
+// Asks people to accept the CURRENT documents: new Google accounts, everybody after we change the text, and organisers before they host.
+function TermsGate() {
+  const { me, setMe, cfg } = useSession();
+  const { pathname } = useLocation();
+  const toast = useToast();
+  const [ok, setOk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const hosting = pathname.startsWith('/host') && pathname !== '/host/money'; // paying off a debt is never blocked
+  const general = !!(me && me.needsTerms);
+  const organiser = !!(me && me.needsOrganiserTerms && hosting);
+  if (!general && !organiser) return null;
+  async function accept() {
+    setErr(''); setBusy(true);
+    try {
+      const body = {};
+      if (general) body.terms = cfg.legal.terms;
+      if (organiser) body.organiser = cfg.legal.organiser;
+      setMe((await api('/api/auth/accept-terms', { method: 'POST', body })).user); toast('Thanks, you’re all set');
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  }
+  return (
+    <div className="termsgate" role="dialog" aria-modal="true" aria-labelledby="tgh">
+      <div className="box">
+        <h2 id="tgh">{general ? 'Please review our terms' : 'Before you host'}</h2>
+        <p className="note">{general ? 'To keep using Swipe, please read and accept our current documents.' : 'To create events and receive payouts, please read and accept the Organiser Terms. They cover our fees, payouts, refunds and cancellations.'}</p>
+        <ul className="steps" style={{ paddingLeft: 20 }}>
+          {general ? <><li><Link to="/terms" target="_blank">Terms of Service</Link></li><li><Link to="/privacy" target="_blank">Privacy Policy</Link></li></> : null}
+          {organiser ? <li><Link to="/organiser-terms" target="_blank">Organiser Terms</Link> ({cfg.swipeFeePercent}% service fee on paid tickets)</li> : null}
+        </ul>
+        <label className="agree"><input type="checkbox" checked={ok} onChange={e => setOk(e.target.checked)} /> <span>I’ve read and agree to {general && organiser ? 'these documents' : general ? 'the Terms of Service and Privacy Policy' : 'the Organiser Terms'}.</span></label>
+        <p className="err" role="alert">{err}</p>
+        <button className="btn block big" type="button" disabled={!ok || busy} onClick={accept}>{busy ? 'Saving…' : 'Accept and continue'}</button>
+        <button className="linkbtn" type="button" onClick={() => { api('/api/auth/logout', { method: 'POST', body: {} }).catch(() => {}).then(() => { setMe(null); }); }}>No thanks, log me out</button>
+      </div>
+    </div>
+  );
+}
+
+function LegalFooter() {
+  return (
+    <footer className="legalfoot">
+      <Link to="/terms">Terms</Link><Link to="/privacy">Privacy</Link><Link to="/ticket-terms">Ticket terms</Link><Link to="/organiser-terms">Organisers</Link>
+    </footer>
+  );
+}
+
 // Shown to signed-in people whose email isn't confirmed yet. Tickets bought with that address only follow the account to other devices once it is.
 function VerifyBanner() {
   const { me } = useSession();
@@ -111,7 +160,8 @@ export default function Layout({ children }) {
     <>
       <Header />
       <VerifyBanner />
-      <main id="app" tabIndex={-1}>{children}</main>
+      <TermsGate />
+      <main id="app" tabIndex={-1}>{children}<LegalFooter /></main>
       {hideBar ? null : <TabBar />}
       <InstallBanner />
     </>

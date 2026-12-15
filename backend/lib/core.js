@@ -3,6 +3,8 @@ const { HttpError } = require('./errors');
 const { rid, randomToken, sha256 } = require('./security');
 const { CATEGORY_LABEL } = require('./constants');
 const { estimatePassedFeeKobo } = require('./fees');
+const { LEGAL } = require('./legal');
+const { refundDeadline } = require('./ledger');
 
 const P = { projection: { _id: 0 } };
 const SESSION_MS = 14 * 86400000;
@@ -14,7 +16,8 @@ const normCode = v => String(typeof v === 'string' ? v : '').trim().toUpperCase(
 function createCore({ cols, gateways, config, notify }) {
   const note = (name, ...args) => { if (notify && notify[name]) notify[name](...args); }; // email is fire-and-forget
   /* ----- users & sessions ----- */
-  const publicUser = u => ({ id: u.id, name: u.name, email: u.email, tier: u.tier || 1, role: u.role || 'user', emailVerified: !!u.emailVerified });
+  // needsTerms / needsOrganiserTerms: this person has not yet accepted the CURRENT version of the documents (new account, or the text changed)
+const publicUser = u => ({ id: u.id, name: u.name, email: u.email, tier: u.tier || 1, role: u.role || 'user', emailVerified: !!u.emailVerified, needsTerms: u.termsVersion !== LEGAL.terms, needsOrganiserTerms: u.organiserTermsVersion !== LEGAL.organiser });
   async function createSession(userId) {
     const token = randomToken(32), now = new Date();
     await cols.sessions.insertOne({ tokenHash: sha256(token), userId, createdAt: now, expiresAt: new Date(now.getTime() + SESSION_MS) });
@@ -142,7 +145,8 @@ function createCore({ cols, gateways, config, notify }) {
   }
 
   // gateway: the payment gateway the buyer picked (null is fine for free tickets). urls: { web, api } return addresses.
-  async function createOrder({ event, tier, quantity, name, email, gateway, urls, buyerId }) {
+  async function createOrder({ event, tier, quantity, name, email, gateway, urls, buyerId, acceptedTerms }) {
+    if (acceptedTerms !== true) throw new HttpError(400, 'Please agree to the Terms, Privacy Policy and refund policy to continue.');
     const now = new Date();
     if (event.status !== 'published') throw new HttpError(404, 'Event not found');
     if (event.endsAt < now) throw new HttpError(410, 'This event has ended');
@@ -155,7 +159,10 @@ function createCore({ cols, gateways, config, notify }) {
     }
     const ref = 'SW-' + rid(12);
     const amountKobo = tier.price * quantity * 100;
-    const order = { ref, eventId: event.id, tierId: tier.id, hostId: event.hostId, buyerId: buyerId || null, quantity, unitPrice: tier.price, amountKobo, name, email, gateway: amountKobo > 0 ? gateway.id : null, status: 'pending', holdUntil: new Date(now.getTime() + HOLD_MS), createdAt: now };
+    // What the buyer agreed to, kept with the order as evidence: which version of the documents, when, and the refund policy that was shown to them.
+    const refundSnapshot = event.refund && event.refund.enabled ? { mode: event.refund.mode || 'hours', deadline: refundDeadline(event) } : { mode: 'none', deadline: null };
+    const agreed = { termsVersion: LEGAL.terms, termsAcceptedAt: now, refundSnapshot };
+    const order = { ref, eventId: event.id, tierId: tier.id, hostId: event.hostId, buyerId: buyerId || null, ...agreed, quantity, unitPrice: tier.price, amountKobo, name, email, gateway: amountKobo > 0 ? gateway.id : null, status: 'pending', holdUntil: new Date(now.getTime() + HOLD_MS), createdAt: now };
     try { await cols.orders.insertOne({ ...order }); }
     catch (e) { await cols.tiers.updateOne({ id: tier.id }, { $inc: { sold: -quantity } }); throw e; }
     if (amountKobo === 0) return { tickets: await fulfillOrder(ref) };
@@ -194,6 +201,10 @@ function createCore({ cols, gateways, config, notify }) {
     return { subtotal: subtotalKobo / 100, fee: feeKobo / 100, total: (subtotalKobo + feeKobo) / 100, feePassed: feeKobo > 0 };
   }
 
-  return { P, REF_RE, CODE_RE, normCode, quote, publicUser, ledgerAdd, createSession, userFromToken, destroySession, tierView, eventCard, recomputeMinPrice, reserve, releaseOrder, sweepHolds, ticketsFor, fulfillOrder, createOrder, confirmPaid };
+  // Hosting (and everything that moves money for an organiser) needs the current general terms AND the organiser terms.
+  function assertHostTerms(user) {
+    if (user.needsTerms || user.needsOrganiserTerms) throw new HttpError(403, 'Please accept the updated Terms' + (user.needsOrganiserTerms ? ' and the Organiser Terms' : '') + ' to continue.', { code: 'terms_required', needsTerms: user.needsTerms, needsOrganiserTerms: user.needsOrganiserTerms });
+  }
+  return { P, REF_RE, CODE_RE, normCode, quote, assertHostTerms, publicUser, ledgerAdd, createSession, userFromToken, destroySession, tierView, eventCard, recomputeMinPrice, reserve, releaseOrder, sweepHolds, ticketsFor, fulfillOrder, createOrder, confirmPaid };
 }
 module.exports = { createCore, P, REF_RE, CODE_RE, normCode };

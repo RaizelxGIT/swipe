@@ -48,7 +48,7 @@ test('cancel flow: everything happens in the right order and nobody is left out 
   const pub = await new T.Client().get('/api/events/' + ev.id);
   assert.ok(pub.status === 404 || /cancelled/.test(JSON.stringify(pub.body)), 'the public page says it was cancelled');
   assert.equal((await new T.Client().get('/api/events')).body.events.some(e => e.id === ev.id), false, 'and it is gone from the listings');
-  assert.equal((await new T.Client().post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Late', email: 'late@x.co' })).status, 404);
+  assert.equal((await new T.Client().post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Late', email: 'late@x.co' })).status, 404);
   assert.equal((await host.put('/api/host/events/' + ev.id, { ...T.eventBody() })).status, 409);
   assert.equal((await host.post(`/api/host/events/${ev.id}/status`, { status: 'published' })).status, 409);
   // buyers can't also claim their own refund on top
@@ -191,7 +191,7 @@ test('SEND_TICKET_EMAILS=0 stops the purchase email, and nothing else breaks', a
     assert.equal((await new T.Client().get('/api/config')).body.ticketEmails, false);
     assert.equal((await b.client.get('/api/tickets/' + b.codes[0])).status, 200);
     // codes still go out
-    const c = new T.Client(); await c.post('/api/auth/signup', { name: 'Code Person', email: 'quiet-code@example.com', password: T.PW });
+    const c = new T.Client(); await c.post('/api/auth/signup', { acceptTerms: true, name: 'Code Person', email: 'quiet-code@example.com', password: T.PW });
     assert.ok(await T.waitFor(() => T.lastCode('quiet-code@example.com')));
   } finally { cfg().sendTicketEmails = true; }
   assert.equal((await new T.Client().get('/api/config')).body.ticketEmails, true);
@@ -248,11 +248,11 @@ test('hardening: money amounts are never taken from the client', async () => {
   const host = await T.signup('Amount Host');
   const ev = await T.createEvent(host);
   const c = new T.Client();
-  const o = await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Cheat', email: 'cheat@example.com', amount: 1, amountKobo: 1, price: 1, unitPrice: 1, status: 'paid' });
+  const o = await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Cheat', email: 'cheat@example.com', amount: 1, amountKobo: 1, price: 1, unitPrice: 1, status: 'paid' });
   assert.equal(o.status, 200);
   const order = await T.srv.cols.orders.findOne({ ref: o.body.reference });
   assert.equal(order.amountKobo, 400000); assert.equal(order.status, 'pending');
   assert.equal(T.log.init.at(-1).amount, 400000);
-  assert.equal((await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: -3, name: 'Neg', email: 'neg@example.com' })).status, 400);
-  assert.equal((await c.post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1.5, name: 'Frac', email: 'frac@example.com' })).status, 400);
+  assert.equal((await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: -3, name: 'Neg', email: 'neg@example.com' })).status, 400);
+  assert.equal((await c.post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1.5, name: 'Frac', email: 'frac@example.com' })).status, 400);
 });

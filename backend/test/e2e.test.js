@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { start } = require('../server');
 const { createPaystack } = require('../lib/paystack');
 const { HttpError } = require('../lib/errors');
+const { LEGAL } = require('../lib/legal');
 
 const SECRET = 'sk_test_fake';
 const paystackLog = { init: [], verifyStatus: 'success', verifyAmountDelta: 0 };
@@ -55,17 +56,19 @@ const PW = 'a-long-secret-phrase';
 
 test('signup, session cookie flags, me, logout', async () => {
   host = new Client();
-  const bad = await host.post('/api/auth/signup', { name: 'Ada', email: 'ada@example.com', password: 'short' });
+  const bad = await host.post('/api/auth/signup', { acceptTerms: true, name: 'Ada', email: 'ada@example.com', password: 'short' });
   assert.equal(bad.status, 400);
-  const r = await host.post('/api/auth/signup', { name: 'Ada Obi', email: 'Ada@Example.com', password: PW });
+  const r = await host.post('/api/auth/signup', { acceptTerms: true, name: 'Ada Obi', email: 'Ada@Example.com', password: PW });
   assert.equal(r.status, 201);
   assert.equal(r.body.user.email, 'ada@example.com');
   assert.equal(r.body.user.passwordHash, undefined);
+  assert.equal(r.body.user.needsTerms, false); assert.equal(r.body.user.needsOrganiserTerms, true, 'hosting needs the Organiser Terms');
+  await host.post('/api/auth/accept-terms', { organiser: LEGAL.organiser });
   await srv.cols.users.updateOne({ email: 'ada@example.com' }, { $set: { tier: 3 } }); // these tests exercise features, not the Starter limits
   const sc = r.setCookie[0];
   assert.match(sc, /HttpOnly/); assert.match(sc, /SameSite=Lax/);
   assert.equal((await host.get('/api/auth/me')).body.user.name, 'Ada Obi');
-  assert.equal((await host.post('/api/auth/signup', { name: 'Ada Two', email: 'ada@example.com', password: PW })).status, 409);
+  assert.equal((await host.post('/api/auth/signup', { acceptTerms: true, name: 'Ada Two', email: 'ada@example.com', password: PW })).status, 409);
   const other = new Client();
   assert.equal((await other.get('/api/auth/me')).body.user, null);
   await other.post('/api/auth/login', { email: 'ada@example.com', password: PW });
@@ -74,7 +77,7 @@ test('signup, session cookie flags, me, logout', async () => {
 });
 
 test('login: wrong password is generic, account lockout kicks in, correct login works', async () => {
-  await new Client().post('/api/auth/signup', { name: 'Lock Me', email: 'lock@example.com', password: PW });
+  await new Client().post('/api/auth/signup', { acceptTerms: true, name: 'Lock Me', email: 'lock@example.com', password: PW });
   const c = new Client();
   const a = await c.post('/api/auth/login', { email: 'lock@example.com', password: 'nope-nope-nope' });
   const b = await c.post('/api/auth/login', { email: 'nobody@example.com', password: 'nope-nope-nope' });
@@ -165,7 +168,7 @@ test('discovery: search by text, city, category, dates, free; drafts hidden', as
 
 test('free ticket checkout issues a ticket and a QR-ready code', async () => {
   const c = new Client();
-  const r = await c.post('/api/orders', { eventId, tierId: tiers.Free, quantity: 2, name: 'Tola', email: 'tola@example.com' });
+  const r = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Free, quantity: 2, name: 'Tola', email: 'tola@example.com' });
   assert.equal(r.status, 200); assert.equal(r.body.tickets.length, 2);
   assert.match(r.body.tickets[0].code, /^SWP-[A-F0-9]{16}$/);
   const t = await c.get('/api/tickets/' + r.body.tickets[0].code);
@@ -176,14 +179,14 @@ test('free ticket checkout issues a ticket and a QR-ready code', async () => {
 
 test('paid checkout: hold, Paystack init, verify, idempotency, no overselling', async () => {
   const c = new Client();
-  const bad = await c.post('/api/orders', { eventId, tierId: tiers.Basic, quantity: 99, name: 'X Y', email: 'x@y.co' });
+  const bad = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Basic, quantity: 99, name: 'X Y', email: 'x@y.co' });
   assert.equal(bad.status, 400);
-  const o = await c.post('/api/orders', { eventId, tierId: tiers.Basic, quantity: 2, name: 'Bola', email: 'bola@example.com' });
+  const o = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Basic, quantity: 2, name: 'Bola', email: 'bola@example.com' });
   assert.equal(o.status, 200); assert.ok(o.body.authorizationUrl.startsWith('https://checkout.paystack.com'));
   const init = paystackLog.init.at(-1);
   assert.equal(init.amount, 5000 * 2 * 100); assert.equal(init.currency, 'NGN'); assert.match(init.callback_url, /\/pay\/return$/);
   // capacity is 3, 2 are held -> asking for 2 more must fail while the hold lasts
-  const over = await c.post('/api/orders', { eventId, tierId: tiers.Basic, quantity: 2, name: 'Cee Dee', email: 'c@d.co' });
+  const over = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Basic, quantity: 2, name: 'Cee Dee', email: 'c@d.co' });
   assert.equal(over.status, 409); assert.match(over.body.error, /Only 1/);
   // unpaid -> verify says not yet
   paystackLog.verifyStatus = 'abandoned';
@@ -194,15 +197,15 @@ test('paid checkout: hold, Paystack init, verify, idempotency, no overselling', 
   const v2 = await c.post(`/api/orders/${o.body.reference}/verify`);
   assert.deepEqual(v2.body.tickets.map(t => t.code).sort(), v.body.tickets.map(t => t.code).sort()); // idempotent
   assert.equal((await c.post('/api/orders/not-a-ref/verify')).status, 404);
-  const last = await c.post('/api/orders', { eventId, tierId: tiers.Basic, quantity: 1, name: 'Dee Ola', email: 'd@o.co' });
+  const last = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Basic, quantity: 1, name: 'Dee Ola', email: 'd@o.co' });
   assert.equal(last.status, 200);
-  const soldOut = await c.post('/api/orders', { eventId, tierId: tiers.Basic, quantity: 1, name: 'Eve Ade', email: 'e@a.co' });
+  const soldOut = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Basic, quantity: 1, name: 'Eve Ade', email: 'e@a.co' });
   assert.equal(soldOut.status, 409); assert.match(soldOut.body.error, /sold out/);
 });
 
 test('amount mismatch is rejected and never issues tickets', async () => {
   const c = new Client();
-  const o = await c.post('/api/orders', { eventId, tierId: tiers.VIP, quantity: 1, name: 'Fola Ade', email: 'f@a.co' });
+  const o = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.VIP, quantity: 1, name: 'Fola Ade', email: 'f@a.co' });
   paystackLog.verifyAmountDelta = -100;
   const v = await c.post(`/api/orders/${o.body.reference}/verify`);
   paystackLog.verifyAmountDelta = 0;
@@ -212,7 +215,7 @@ test('amount mismatch is rejected and never issues tickets', async () => {
 
 test('Paystack webhook: bad signature rejected, valid one fulfils once', async () => {
   const c = new Client();
-  const o = await c.post('/api/orders', { eventId, tierId: tiers.VIP, quantity: 1, name: 'Gbenga Ade', email: 'g@a.co' });
+  const o = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.VIP, quantity: 1, name: 'Gbenga Ade', email: 'g@a.co' });
   const payload = JSON.stringify({ event: 'charge.success', data: { status: 'success', reference: o.body.reference, amount: 20000 * 100, currency: 'NGN' } });
   const post = sig => fetch(base + '/api/webhooks/paystack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-paystack-signature': sig }, body: payload });
   assert.equal((await post('0'.repeat(128))).status, 401);
@@ -227,11 +230,11 @@ test('expired holds are released, and late payment after sell-out is flagged for
   const c = new Client();
   const e2 = (await host.post('/api/host/events', eventBody({ title: 'Tiny Event', tiers: [{ name: 'Only', price: 1000, capacity: 1 }] }))).body.id;
   const tid = (await host.get('/api/host/events/' + e2)).body.tiers[0].id;
-  const o1 = await c.post('/api/orders', { eventId: e2, tierId: tid, quantity: 1, name: 'First One', email: 'one@a.co' });
+  const o1 = await c.post('/api/orders', { acceptTerms: true, eventId: e2, tierId: tid, quantity: 1, name: 'First One', email: 'one@a.co' });
   await srv.cols.orders.updateOne({ ref: o1.body.reference }, { $set: { holdUntil: new Date(Date.now() - 1000) } });
   await srv.core.sweepHolds();
   assert.equal((await srv.cols.tiers.findOne({ id: tid })).sold, 0);
-  const o2 = await c.post('/api/orders', { eventId: e2, tierId: tid, quantity: 1, name: 'Second One', email: 'two@a.co' });
+  const o2 = await c.post('/api/orders', { acceptTerms: true, eventId: e2, tierId: tid, quantity: 1, name: 'Second One', email: 'two@a.co' });
   assert.equal(o2.status, 200);
   paystackLog.verifyStatus = 'success';
   const late = await c.post(`/api/orders/${o1.body.reference}/verify`);
@@ -242,14 +245,14 @@ test('expired holds are released, and late payment after sell-out is flagged for
 
 test('check-in: valid once, then used; other events and unknown codes rejected; non-owners blocked', async () => {
   const c = new Client();
-  const bought = await c.post('/api/orders', { eventId, tierId: tiers.Free, quantity: 1, name: 'Hauwa Musa', email: 'h@m.co' });
+  const bought = await c.post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Free, quantity: 1, name: 'Hauwa Musa', email: 'h@m.co' });
   const code = bought.body.tickets[0].code;
   const s1 = await host.post(`/api/host/events/${eventId}/scan`, { code });
   assert.equal(s1.body.status, 'valid'); assert.equal(s1.body.ticket.tierName, 'Free');
   const s2 = await host.post(`/api/host/events/${eventId}/scan`, { code: code.toLowerCase() });
   assert.equal(s2.body.status, 'used');
   assert.equal((await host.post(`/api/host/events/${eventId}/scan`, { code: 'SWP-0000000000000000' })).body.status, 'invalid');
-  const other = new Client(); await other.post('/api/auth/signup', { name: 'Mallory', email: 'mal@example.com', password: PW });
+  const other = new Client(); await other.post('/api/auth/signup', { acceptTerms: true, name: 'Mallory', email: 'mal@example.com', password: PW }); await other.post('/api/auth/accept-terms', { organiser: LEGAL.organiser });
   for (const [m, p, b] of [['get', `/api/host/events/${eventId}`], ['get', `/api/host/events/${eventId}/dashboard`], ['get', `/api/host/events/${eventId}/attendees`], ['get', `/api/host/events/${eventId}/attendees.csv`], ['post', `/api/host/events/${eventId}/scan`, { code }], ['put', `/api/host/tiers/${tiers.VIP}`, { name: 'Hax', price: 1, capacity: 5 }], ['del', `/api/host/tiers/${tiers.VIP}`], ['del', `/api/host/events/${eventId}`], ['post', `/api/host/events/${eventId}/status`, { status: 'draft' }]]) {
     const r = await other[m](p, b);
     assert.equal(r.status, 404, `${m} ${p} -> ${r.status}`);
@@ -258,7 +261,7 @@ test('check-in: valid once, then used; other events and unknown codes rejected; 
 });
 
 test('dashboard, attendees search and CSV (with formula-injection protection)', async () => {
-  const evil = await new Client().post('/api/orders', { eventId, tierId: tiers.Free, quantity: 1, name: '=HYPERLINK("http://x")', email: 'evil@example.com' });
+  const evil = await new Client().post('/api/orders', { acceptTerms: true, eventId, tierId: tiers.Free, quantity: 1, name: '=HYPERLINK("http://x")', email: 'evil@example.com' });
   assert.equal(evil.status, 200);
   const d = (await host.get(`/api/host/events/${eventId}/dashboard`)).body;
   assert.ok(d.totals.ticketsSold >= 5); assert.ok(d.totals.revenue >= 10000); assert.equal(d.salesByDay.length, 30);
@@ -287,7 +290,7 @@ test('delete is blocked once tickets exist; image upload validates real file typ
   assert.equal(svg.status, 400);
   const e = await host.post('/api/host/events', eventBody({ title: 'With Image', imageId: ok.body.id }));
   assert.equal(e.status, 201);
-  const mallory = new Client(); await mallory.post('/api/auth/signup', { name: 'Eve Evil', email: 'eve@example.com', password: PW });
+  const mallory = new Client(); await mallory.post('/api/auth/signup', { acceptTerms: true, name: 'Eve Evil', email: 'eve@example.com', password: PW }); await mallory.post('/api/auth/accept-terms', { organiser: LEGAL.organiser });
   assert.equal((await mallory.post('/api/host/events', eventBody({ imageId: ok.body.id, tiers: [{ name: 'Free', price: 0, capacity: 5 }] }))).status, 400); // can't attach someone else's image
   assert.equal((await new Client().get('/api/events/' + e.body.id)).body.imageUrl, ok.body.url);
 });

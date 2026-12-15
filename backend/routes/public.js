@@ -2,6 +2,7 @@ const { HttpError } = require('../lib/errors');
 const { str, dayBound, escapeRegex, oneOf, idLike } = require('../lib/validate');
 const { CATEGORIES, CATEGORY_IDS, CATEGORY_LABEL, CITIES } = require('../lib/constants');
 const { TIERS, publicTier } = require('../lib/tiers');
+const { LEGAL } = require('../lib/legal');
 const { refundDeadline } = require('../lib/ledger');
 
 const PAGE = 12;
@@ -20,7 +21,7 @@ module.exports = function publicRoutes(app) {
     categories: CATEGORIES, cities: CITIES,
     tiers: Object.values(TIERS).map(publicTier),
     // true when checkout adds Paystack's processing fee on top of the ticket price (see PAYSTACK_PASS_FEES)
-    paystackPassFees: !!config.paystackPassFees, swipeFeePercent: config.swipeFeePercent, emailEnabled: app.mailer.enabled || !config.isProd,
+    paystackPassFees: !!config.paystackPassFees, swipeFeePercent: config.swipeFeePercent, legal: LEGAL, emailEnabled: app.mailer.enabled || !config.isProd,
     // does buying a ticket send an email? (SEND_TICKET_EMAILS) The pages only promise an email when it does.
     ticketEmails: app.mailer.enabled && config.sendTicketEmails !== false
   }));

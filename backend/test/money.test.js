@@ -110,7 +110,7 @@ test('cancelling an event: preview, confirmation, full refunds, organiser pays t
   const host = await T.signup('Host Four', { tier: 3 });
   const ev = await T.createEvent(host);
   await T.buy(ev, 'Basic', 2, 'Buyer A'); await T.buy(ev, 'Basic', 1, 'Buyer B'); const fr = await T.buy(ev, 'Free', 1, 'Buyer C');
-  const pending = await new T.Client().post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Late Larry', email: 'larry@example.com' });
+  const pending = await new T.Client().post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'Late Larry', email: 'larry@example.com' });
   const pv = (await host.get(`/api/host/events/${ev.id}/cancel-preview`)).body;
   assert.equal(pv.tickets, 4); assert.equal(pv.paidTickets, 3); assert.equal(pv.freeTickets, 1); assert.equal(pv.refundTotal, 12000); assert.equal(pv.processingFee, 380);
   const stranger = await T.signup('Stranger');
@@ -131,7 +131,7 @@ test('cancelling an event: preview, confirmation, full refunds, organiser pays t
   assert.equal((await host.post(`/api/host/events/${ev.id}/status`, { status: 'published' })).status, 409);
   const all = (await new T.Client().get('/api/events')).body.events; assert.ok(!all.some(e => e.id === ev.id));
   const pub = await new T.Client().get('/api/events/' + ev.id); assert.equal(pub.status, 200); assert.equal(pub.body.status, 'cancelled');
-  assert.equal((await new T.Client().post('/api/orders', { eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'No Way', email: 'n@w.co' })).status, 404);
+  assert.equal((await new T.Client().post('/api/orders', { acceptTerms: true, eventId: ev.id, tierId: ev.tiers.Basic, quantity: 1, name: 'No Way', email: 'n@w.co' })).status, 404);
   const tv = (await fr.client.get('/api/tickets/' + fr.codes[0])).body; assert.equal(tv.ticket.status, 'refunded'); assert.equal(tv.event.status, 'cancelled');
   assert.equal((await host.post(`/api/host/events/${ev.id}/scan`, { code: fr.codes[0] })).body.status, 'refunded');
   const n0 = T.log.refunds.length;
@@ -261,7 +261,7 @@ test('payout timing by tier: Verified at start, Established gets an advance once
 
 test('Google sign-in can bootstrap admins, and cannot be used to hijack a pre-registered account', async () => {
   const attacker = new T.Client();
-  const s = await attacker.post('/api/auth/signup', { name: 'Mallory', email: 'boss@example.com', password: T.PW });
+  const s = await attacker.post('/api/auth/signup', { acceptTerms: true, name: 'Mallory', email: 'boss@example.com', password: T.PW });
   assert.equal(s.status, 201); assert.equal(s.body.user.role, 'user', 'a password signup never becomes admin');
   const real = new T.Client();
   const g = await real.post('/api/auth/google', { credential: 'good.boss.token-aaaaaaaaaaaa' });
@@ -308,7 +308,7 @@ test('API-only by default; CORS allowlist; optionally serves the built React app
     // cookies for a cross-site website need SameSite=None; Secure
     const cross = await setup({ corsOrigins: ['https://app.example.com'], cookieSameSite: 'none' });
     try {
-      const r = await fetch(cross.base + '/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json', 'x-swipe': '1', origin: 'https://app.example.com' }, body: JSON.stringify({ name: 'Cross Site', email: 'cross@example.com', password: 'a-long-secret-phrase' }) });
+      const r = await fetch(cross.base + '/api/auth/signup', { method: 'POST', headers: { 'content-type': 'application/json', 'x-swipe': '1', origin: 'https://app.example.com' }, body: JSON.stringify({ acceptTerms: true, name: 'Cross Site', email: 'cross@example.com', password: 'a-long-secret-phrase' }) });
       assert.equal(r.status, 201); const sc = r.headers.getSetCookie()[0];
       assert.match(sc, /SameSite=None/); assert.match(sc, /Secure/); assert.match(sc, /HttpOnly/); assert.match(sc, /^(__Host-)?sid=/);
     } finally { await cross.close(); }

@@ -45,6 +45,7 @@ function EventView({ e }) {
   const gw = gateways.find(g => g.id === gateway) || gateways[0] || null;
   // With Paystack's "Pass fees to customers" on, the processing fee is added on top of the ticket price. The server works it out.
   const [quote, setQuote] = useState(null);
+  const [agree, setAgree] = useState(false);
   useEffect(() => {
     setQuote(null);
     if (!tier || tier.price <= 0 || !gw) return undefined;
@@ -65,9 +66,10 @@ function EventView({ e }) {
     ev.preventDefault();
     if (!buyer.trim() || !email.trim()) return toast('Enter your name and email');
     if (total > 0 && !gw) return toast('Online payment isn’t available right now');
+    if (!agree) return toast('Please tick the box to agree to the terms');
     setBusy(true);
     try {
-      const body = { eventId: e.id, tierId, quantity: q, name: buyer, email };
+      const body = { eventId: e.id, tierId, quantity: q, name: buyer, email, acceptTerms: true };
       if (total > 0) { body.gateway = gw.id; store.set('swipe_gateway', gw.id); }
       const r = await api('/api/orders', { method: 'POST', body });
       if (r.authorizationUrl || r.form) { goToPayment(r); return; } // leaves the page; busy stays on until it does
@@ -155,7 +157,8 @@ function EventView({ e }) {
                 <div className="paybar">
                   {fee > 0 ? <><div className="feeline"><span>Tickets</span><b>{money(total)}</b></div><div className="feeline"><span>Payment processing fee</span><b>{money(fee)}</b></div></> : null}
                   <div className="total"><span>Total</span><span id="tot">{total > 0 ? money(payTotal) : 'Free'}</span></div>
-                  <button className="btn block big" id="pay" type="submit" disabled={busy || (total > 0 && !gw)}>{busy ? (total > 0 ? `Taking you to ${gw ? gw.label : 'payment'}…` : 'Please wait…') : total > 0 && !gw ? 'Payments unavailable' : label}</button>
+                  <label className="agree"><input type="checkbox" checked={agree} onChange={ev => setAgree(ev.target.checked)} /> <span>I agree to the <Link to="/ticket-terms" target="_blank">Ticket Terms</Link>, <Link to="/terms" target="_blank">Terms of Service</Link> and <Link to="/privacy" target="_blank">Privacy Policy</Link>, and to this event’s refund policy: <strong>{e.refundPolicy ? `ticket price refundable ${refundWhen(e.refundPolicy, e.refundPolicy.deadline)}; processing fee not refunded` : 'no refunds'}</strong>.</span></label>
+                  <button className="btn block big" id="pay" type="submit" disabled={busy || !agree || (total > 0 && !gw)}>{busy ? (total > 0 ? `Taking you to ${gw ? gw.label : 'payment'}…` : 'Please wait…') : total > 0 && !gw ? 'Payments unavailable' : label}</button>
                   <p className="note" style={{ textAlign: 'center' }}>{total > 0 ? (gw ? `Secure payment by ${gw.label}. Your ticket appears right after${cfg.ticketEmails ? ' and is emailed to you' : ''}.${fee > 0 ? ' The processing fee is not refundable.' : ''}` : 'Online payment isn’t switched on yet.') : `Your QR ticket appears right after${cfg.ticketEmails ? ' and is emailed to you' : ''}.`}</p>
                 </div>
               </form>
