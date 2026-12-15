@@ -1,11 +1,11 @@
-// YOUR details, shown inside the legal documents. Fill these in before launch (a Nigerian lawyer should also read the documents).
+// YOUR details, shown inside the legal documents. Put your Swipe contact email in EMAIL below (one line), and have a Nigerian lawyer read the documents.
+const EMAIL = '[your-swipe-email@gmail.com]';
 export const COMPANY = {
   brand: 'Swipe',
   legalName: '[Registered company name]',
-  address: '[Registered office address, Lagos, Nigeria]',
-  email: '[support@your-domain.com]',
-  privacyEmail: '[privacy@your-domain.com]',
-  ndpc: '[NDPC registration details, if your registration is required]'
+  address: 'Lagos, Nigeria',
+  email: EMAIL,
+  privacyEmail: EMAIL // the same inbox for questions and for data requests
 };
 export const DOCS = [
   { path: '/terms', title: 'Terms of Service' },

@@ -112,7 +112,7 @@ Paystack's own switch does this: **Dashboard > Settings > Preferences > Transact
 
 Four documents live at `/terms` (Terms of Service), `/privacy` (Privacy Policy, written around Nigeria's NDPA 2023), `/ticket-terms` (buyers) and `/organiser-terms` (hosts). They are linked from every page's footer.
 
-- **Before launch:** fill in your company name, address and emails in `frontend/src/lib/legal.js` (shown as `[...]` placeholders), and have a Nigerian lawyer read all four. They are a solid standard starting point, not legal advice.
+- **Before launch:** put your Swipe contact email in `frontend/src/lib/legal.js` (the `EMAIL` line; also set the registered company name there once you have one), and have a Nigerian lawyer read all four. They are a solid standard starting point, not legal advice.
 - **Sign up:** the box must be ticked (server refuses otherwise). **Sign in:** a notice with links; everyone who hasn't accepted the current version (new Google accounts, or after you change the text) gets a blocking prompt. **Hosting:** organisers must accept the Organiser Terms; the server refuses event, payout and account changes until they have.
 - **Every purchase** (paid or free) needs the buyer's tick, and the order stores the document version, the time and the refund policy they were shown (`termsVersion`, `termsAcceptedAt`, `refundSnapshot`). Acceptances are also logged in `legalAcceptances`.
 - **Changing a document:** edit the text in `frontend/src/pages/Legal.jsx` and bump the date in `backend/lib/legal.js`; everybody is then asked to accept again.

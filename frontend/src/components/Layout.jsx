@@ -84,9 +84,11 @@ function InstallBanner() {
 }
 
 // Asks people to accept the CURRENT documents: new Google accounts, everybody after we change the text, and organisers before they host.
+const LEGAL_PATHS = ['/terms', '/privacy', '/ticket-terms', '/organiser-terms'];
 function TermsGate() {
   const { me, setMe, cfg } = useSession();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const toast = useToast();
   const [ok, setOk] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -94,6 +96,16 @@ function TermsGate() {
   const hosting = pathname.startsWith('/host') && pathname !== '/host/money'; // paying off a debt is never blocked
   const general = !!(me && me.needsTerms);
   const organiser = !!(me && me.needsOrganiserTerms && hosting);
+  const reading = LEGAL_PATHS.includes(pathname);
+  // The documents themselves are never covered: you can always read what you are being asked to accept.
+  if (reading && (general || (me && me.needsOrganiserTerms))) {
+    return (
+      <div className="banner readbar" role="status">
+        <span>Read as long as you like, then go back to accept.</span>{' '}
+        <button className="linkbtn" type="button" style={{ minHeight: 0, display: 'inline', fontWeight: 700, textDecoration: 'underline' }} onClick={() => navigate(general ? '/' : '/host')}>Back to accept</button>
+      </div>
+    );
+  }
   if (!general && !organiser) return null;
   async function accept() {
     setErr(''); setBusy(true);
@@ -111,8 +123,8 @@ function TermsGate() {
         <h2 id="tgh">{general ? 'Please review our terms' : 'Before you host'}</h2>
         <p className="note">{general ? 'To keep using Swipe, please read and accept our current documents.' : 'To create events and receive payouts, please read and accept the Organiser Terms. They cover our fees, payouts, refunds and cancellations.'}</p>
         <ul className="steps" style={{ paddingLeft: 20 }}>
-          {general ? <><li><Link to="/terms" target="_blank">Terms of Service</Link></li><li><Link to="/privacy" target="_blank">Privacy Policy</Link></li></> : null}
-          {organiser ? <li><Link to="/organiser-terms" target="_blank">Organiser Terms</Link> ({cfg.swipeFeePercent}% service fee on paid tickets)</li> : null}
+          {general ? <><li><Link to="/terms">Terms of Service</Link></li><li><Link to="/privacy">Privacy Policy</Link></li></> : null}
+          {organiser ? <li><Link to="/organiser-terms">Organiser Terms</Link> ({cfg.swipeFeePercent}% service fee on paid tickets)</li> : null}
         </ul>
         <label className="agree"><input type="checkbox" checked={ok} onChange={e => setOk(e.target.checked)} /> <span>I’ve read and agree to {general && organiser ? 'these documents' : general ? 'the Terms of Service and Privacy Policy' : 'the Organiser Terms'}.</span></label>
         <p className="err" role="alert">{err}</p>
